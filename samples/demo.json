@@ -1,0 +1,39 @@
+{
+  "task_id": "T01",
+  "mode": "mock",
+  "papers": [
+    {
+      "paper_id": "P01",
+      "version": 1,
+      "title": "Demo Study",
+      "author": "Chen, L.",
+      "year": 2026
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "E01",
+      "paper_id": "P01",
+      "paper_version": 1,
+      "page": 1,
+      "text": "The sample included 30 students."
+    }
+  ],
+  "drafts": [
+    {
+      "draft_id": "D01",
+      "version": 1,
+      "claim": "该样例包含 30 名学生。",
+      "evidence_ids": [
+        "E01"
+      ],
+      "status": "pending",
+      "origin": "mock",
+      "kind": "summary"
+    }
+  ],
+  "name": "合成示例",
+  "revision": 0,
+  "consents": [],
+  "approvals": []
+}
