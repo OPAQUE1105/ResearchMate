@@ -1,0 +1,82 @@
+{
+  "task_id": "T-VIDPHYS-01",
+  "name": "AI 生成视频的物理一致性评测方法比较",
+  "mode": "mock",
+  "revision": 0,
+  "papers": [
+    {
+      "title": "PhysQ2QBench: Trustworthy Evaluation of Physical Consistency in Video Generation from Qualitative to Quantitative",
+      "author": "Cui, Y.; Zeng, B.; Wu, W.; Du, H.; Yu, B.; Geng, T.; Wang, C.; Zhang, Y.; Han, S.",
+      "year": 2026,
+      "doi": "10.48550/arXiv.2611.40807",
+      "venue": "arXiv",
+      "url": "https://arxiv.org/abs/2611.40807v1",
+      "volume": null,
+      "issue": null,
+      "pages": null,
+      "paper_id": "P-VIDPHYS-01",
+      "version": 1,
+      "pdf_path": "samples/papers/video-physics/physq2qbench-cui-2611.40807v1.pdf",
+      "sha256": "7ad2bd40a8fe026be453e8385eb5c4e2c3e6cb9ef095d719a14fc15e38c8a7e7"
+    },
+    {
+      "title": "PhyWorldBench: A Comprehensive Evaluation of Physical Realism in Text-to-Video Models",
+      "author": "Gu, J.; Liu, X.; Zeng, Y.; Nagarajan, A.; Zhu, F.; Hong, D.; Fan, Y.; Yan, Q.; Zhou, K.; Liu, M.-Y.; Wang, X. E.",
+      "year": 2026,
+      "doi": "10.48550/arXiv.2507.13428",
+      "venue": "International Conference on Learning Representations",
+      "url": "https://arxiv.org/abs/2507.13428v3",
+      "volume": null,
+      "issue": null,
+      "pages": null,
+      "paper_id": "P-VIDPHYS-02",
+      "version": 1,
+      "pdf_path": "samples/papers/video-physics/phyworldbench-gu-2507.13428v3.pdf",
+      "sha256": "2166fe422219c0cca04249e16a6cebf8d956bbc9b49f7a1b5041c406a06cf76e"
+    },
+    {
+      "title": "VidPhysOracle: Benchmarking Video World Models Against Physically Grounded Futures",
+      "author": "Su, Y.; Quan, Y.; Xiao, X.; Zhang, H.; Yang, X.; Huang, T.; Li, W.",
+      "year": 2026,
+      "doi": "10.48550/arXiv.2612.11319",
+      "venue": "arXiv",
+      "url": "https://arxiv.org/abs/2612.11319v1",
+      "volume": null,
+      "issue": null,
+      "pages": null,
+      "paper_id": "P-VIDPHYS-03",
+      "version": 1,
+      "pdf_path": "samples/papers/video-physics/vidphysoracle-su-2612.11319v1.pdf",
+      "sha256": "ee563fe9dfe0b9aed41bc8ce37d0e28372efbd49d0ac14bf9a09120e06f63f9e"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "E-VIDPHYS-01",
+      "paper_id": "P-VIDPHYS-01",
+      "paper_version": 1,
+      "page": 2,
+      "text": "In free fall from rest, doubling the time since release should quadruple the distance fallen.",
+      "source": "pdf"
+    },
+    {
+      "evidence_id": "E-VIDPHYS-02",
+      "paper_id": "P-VIDPHYS-02",
+      "paper_version": 1,
+      "page": 13,
+      "text": "SA measures if a caption aligns with video frames, while PC assesses if actions obey real-world physics.",
+      "source": "pdf"
+    },
+    {
+      "evidence_id": "E-VIDPHYS-03",
+      "paper_id": "P-VIDPHYS-03",
+      "paper_version": 1,
+      "page": 1,
+      "text": "We introduce VidPhysOracle, a benchmark and physically grounded video dataset that evaluates generated futures against oracle trajectories produced by physical simulation.",
+      "source": "pdf"
+    }
+  ],
+  "drafts": [],
+  "consents": [],
+  "approvals": []
+}

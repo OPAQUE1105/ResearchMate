@@ -20,10 +20,12 @@ def main() -> None:
     demo = json.loads(DEMO_FILE.read_text(encoding="utf-8"))
     st.sidebar.title("ResearchMate")
     selected = st.sidebar.radio("工作区", list(pages))
-    st.sidebar.caption("开发预览 · 仅使用合成样例")
+    if selected != "文献与证据":
+        st.sidebar.caption("开发预览 · 仅使用合成样例")
     pages[selected].render(demo["task_id"])
-    with st.expander("查看联调样例"):
-        st.json(demo)
+    if selected != "文献与证据":
+        with st.expander("查看联调样例"):
+            st.json(demo)
 
 
 if __name__ == "__main__":

@@ -84,7 +84,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-运行测试用 `.\.venv\Scripts\python.exe -m pytest -q`。预览无需密钥。接入服务时复制 `.env.example` 为本机 `.env`，由后端加载。论文放在 `samples/papers/`，上传与导出文件放在 `data/`，均不提交。
+运行测试用 `.\.venv\Scripts\python.exe -m pytest -q tests`。预览无需密钥。接入服务时复制 `.env.example` 为本机 `.env`，由后端加载。演示证据 JSON 随仓库提供，运行 `.\.venv\Scripts\python.exe .\samples\papers\video-physics\fetch_papers.py` 可从 arXiv 获取并校验三篇定版 PDF。上传与导出文件放在 `data/`。
 
 [协作与接口约定](docs/README.md) · [合成样例](samples/demo.json)
 
@@ -130,7 +130,7 @@ py -3.12 -m venv .venv
 
 - [ ] **交付文献检索和导入页面。** 用 OpenAlex 搜索并选择论文，用 Crossref 核对 DOI 元数据。检索失败时允许手动录入并上传本地 PDF。
 - [ ] **交付 PDF 阅读和证据选择功能。** 用 PyMuPDF 按页提取文字，允许用户选取、保存和回看原文。没有文本层时给出提示。
-- [ ] **交给 C、D 一套演示材料。** 准备同一主题、允许演示的 3 篇英文 PDF，每篇至少选 1 条证据。每条附论文 ID、版本、作者、年份、题名、DOI（如有）、证据 ID、PDF 页码和原文。先给一条样例供两人开发。
+- [x] **交给 C、D 一套演示材料。** 三篇定版原文获取方式和每篇一条可回查证据已备齐。证据包含论文 ID、版本、作者、年份、题名、DOI、证据 ID、PDF 页码和原文。可从 `E-VIDPHYS-01` 开始联调。详见 [B 的交接记录](docs/B_literature.md)。
 - [ ] **交给 A 定位测试记录和展示页。** 逐条对照 PDF，记录正确定位条数、总条数和失败原因，说明选用按页提取的理由与局限。
 
 **验收**　从任意一条已保存证据都能回到正确论文和页码，找到相同原文。断网后仍能导入本地 PDF 并保存证据。
