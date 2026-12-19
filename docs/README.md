@@ -115,7 +115,7 @@ if user_confirmed_export:
 - `init_db(path: Path = DATA_DIR / "researchmate.sqlite3") -> None`　初始化本次运行使用的数据库，重复执行不清空数据。
 - `list_tasks() -> list[tuple[str, str]]`　列出任务 ID 与名称。
 - `load_task(task_id: str) -> Task`　按 ID 读取完整快照，找不到时抛出 KeyError。
-- `save_task(task: Task) -> Task`　按 revision 原子保存并返回新版本，拒绝过期写入及回滚已消费授权。
+- `save_task(task: Task, *, context: tuple[str, str, list[str]] | None = None) -> Task`　按 revision 原子保存，拒绝过期写入及回滚已消费授权。可在同一事务保存草稿 ID、原写作意图及近期修改要求；这些上下文不进入导出。
 - `delete_task(task_id: str) -> None`　删除已由用户确认的任务，隔离其他任务。
 - `update_task(task_id: str, change: Callable[[Task], Task]) -> Task`　在单个写事务中读取并更新任务。
 

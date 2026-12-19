@@ -633,3 +633,26 @@ def test_failed_revision_keeps_original_and_prompt_without_resending(setup_live)
     app.run()
     post.assert_called_once()
     assert next(t.value for t in app.text_area if t.label == "修改要求") == "补一句对比"
+
+def test_revision_after_refresh_continues_saved_paragraph_and_context(setup_live):
+    task, _, post = setup_live
+    app = _writing_app()
+    _prepare(app, task)
+    _click(app, "生成草稿")
+    first = db.load_task(task.task_id).drafts[-1]
+    original, history = db.writing_context(task.task_id, first.draft_id)
+    assert original == "写一段英文方法分析" and not history
+
+    next(t for t in app.text_area if t.label == "修改要求").set_value("加一个限制条件")
+    _click(app, "发送修改要求")
+    app = _writing_app()
+    next(w for w in app.selectbox if w.label == "历史草稿").set_value(first.draft_id).run()
+    assert any(m.value == "加一个限制条件" for m in app.markdown)
+    next(t for t in app.text_area if t.label == "修改要求").set_value("把最后一句缩短")
+    _click(app, "发送修改要求")
+    sent = post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert all(text in sent for text in (original, "加一个限制条件", "把最后一句缩短",
+                                           first.claim, first.english, "Test sentence"))
+    only, = db.load_task(task.task_id).drafts
+    assert only.draft_id == first.draft_id and only.version == first.version + 2
+    assert db.writing_context(task.task_id, only.draft_id) == (original, ["加一个限制条件", "把最后一句缩短"])

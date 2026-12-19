@@ -34,7 +34,7 @@ def save_changes(task: Task, edits: dict[str, str]) -> Task:
     return replace(task, drafts=drafts, approvals=approvals)
 
 
-def _save_generated(task, request, *, revision_of=None, english_only=False):
+def _save_generated(task, request, *, revision_of=None, english_only=False, writing_context=None):
     for ref in request.evidence_ids:
         resolve_evidence(task, ref)
     result = generate(request)
@@ -64,9 +64,11 @@ def _save_generated(task, request, *, revision_of=None, english_only=False):
                 paragraph = replace(paragraph, draft_id=current.draft_id, version=current.version + 1)
             return db.save_task(replace(task,
                 drafts=[paragraph if d.draft_id == current.draft_id else d for d in task.drafts],
-                approvals=[a for a in task.approvals if a.draft_id not in (None, current.draft_id)]))
+                approvals=[a for a in task.approvals if a.draft_id not in (None, current.draft_id)]),
+                context=(current.draft_id, *writing_context) if writing_context is not None else None)
         drafts = [paragraph]
-    return db.save_task(replace(task, drafts=[*task.drafts, *drafts]))
+    return db.save_task(replace(task, drafts=[*task.drafts, *drafts]),
+                        context=(drafts[0].draft_id, *writing_context) if writing_context is not None else None)
 
 
 def _manual_suggestion(task, ids):
@@ -189,12 +191,13 @@ def _generate_workspace(st, task, key, ids, intent, saved):
             with st.spinner("正在根据论文撰写…"):
                 active = st.session_state.get(key + ":active-draft")
                 draft = next((d for d in task.drafts if d.draft_id == active), None)
-                history = st.session_state.get(f"{key}:conversation:{active}", [])
+                history = _previous_requests(st, task.task_id, key, active) if draft else []
                 instruction = intent.strip()
                 if draft:
                     instruction += (f"\n当前中文草稿：{draft.claim}\n当前英文草稿：{draft.english}"
                                     f"\n此前修改要求：{json.dumps(history, ensure_ascii=False)}")
-                updated = live_ui.submit_writing(task, ids, instruction, _save_generated, draft=draft)
+                updated = live_ui.submit_writing(task, ids, instruction,
+                    partial(_save_generated, writing_context=(intent.strip(), history)), draft=draft)
             st.session_state.pop(key + ":draft-choice", None)
             st.session_state[key + ":active-draft"] = draft.draft_id if draft else updated.drafts[-1].draft_id
             active = st.session_state[key + ":active-draft"]
@@ -299,7 +302,7 @@ def _history_picker(st, task, key, evidence):
         st.session_state[key + ":active-draft"] = ref
         selected = [eid for eid in draft.evidence_ids if eid in evidence]
         st.session_state[key + ":selected"] = selected
-        original = st.session_state.get(f"{key}:original-intent:{ref}", "")
+        original = db.writing_context(task.task_id, ref)[0] or st.session_state.get(f"{key}:original-intent:{ref}", "")
         st.session_state[key + ":intent-memory"] = original
         st.session_state[key + ":intent"] = original
 
@@ -310,6 +313,11 @@ def _history_picker(st, task, key, evidence):
         st.selectbox("历史草稿", choices, index=choices.index(active) if active in choices else 0,
                      format_func=lambda ref: labels.get(ref, "新段落（空白）" if ref is None else str(ref)),
                      key=choice_key, on_change=open_saved)
+
+
+def _previous_requests(st, task_id, key, draft_id):
+    _, persisted = db.writing_context(task_id, draft_id)
+    return (persisted or st.session_state.get(f"{key}:conversation:{draft_id}", []))[-8:]
 
 
 def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
@@ -388,13 +396,13 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
         return
     st.subheader("继续对话调整")
     history_key = f"{key}:conversation:{draft.draft_id}"
-    history = st.session_state.get(history_key, [])
+    history = _previous_requests(st, task.task_id, key, draft.draft_id)
     for message in history:
         with st.chat_message("user"):
             st.write(message)
         with st.chat_message("assistant"):
             st.caption("已更新上方草稿")
-    st.caption("发送修改要求时，AI 会收到当前草稿、修改要求、本段引用和少量相关背景；不发送整篇论文。")
+    st.caption("发送修改要求时，AI 会收到当前草稿、原写作意图、近期修改要求、本段引用和少量相关背景；不发送整篇论文。")
     request_key = f"{key}:revision-request:{draft.draft_id}"
     if st.session_state.pop(request_key + ":clear", False):
         st.session_state.pop(request_key, None)
@@ -408,15 +416,18 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
             st.info("先输入你想怎么修改。")
             return
         refs = selected_refs
-        original_intent = st.session_state.get(key + ":intent-memory", "")
-        instruction = ("延续以下写作任务，根据最新修改要求重写当前完整段落，只输出修改后的段落。"
+        original_intent = db.writing_context(task.task_id, draft.draft_id)[0] or st.session_state.get(key + ":intent-memory", "")
+        history = history[-7:]
+        instruction = ("直接在同一段已有草稿上应用最新修改要求，不另起段落。"
+                       "没有要求修改的内容和已有依据应保留，只输出修改后的完整段落。"
                        f"原写作意图：{original_intent}；此前修改要求：{json.dumps(history, ensure_ascii=False)}；"
                        f"当前中文草稿：{text}；当前英文草稿：{english}；最新修改要求：{prompt}")
         try:
             if not refs:
                 raise ValueError("请先给本段添加至少一条引用。")
             with st.spinner("正在调整草稿…"):
-                updated = live_ui.submit_writing(task, refs, instruction, _save_generated, draft=draft)
+                updated = live_ui.submit_writing(task, refs, instruction,
+                    partial(_save_generated, writing_context=(original_intent, [*history, prompt])), draft=draft)
             st.session_state[history_key] = [*history, prompt]
             revised = next(d for d in updated.drafts if d.draft_id == draft.draft_id)
             st.session_state[key + ":sync-refs"] = revised.evidence_ids

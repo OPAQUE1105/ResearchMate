@@ -48,6 +48,10 @@ def init_db(path: Path = DATA_DIR / "researchmate.sqlite3") -> None:
                 task_id TEXT NOT NULL, evidence_id TEXT NOT NULL,
                 note TEXT NOT NULL, PRIMARY KEY(task_id, evidence_id)
             );
+            CREATE TABLE IF NOT EXISTS writing_context (
+                task_id TEXT NOT NULL, draft_id TEXT NOT NULL,
+                intent TEXT NOT NULL, instructions TEXT NOT NULL, PRIMARY KEY(task_id, draft_id)
+            );
             CREATE TABLE IF NOT EXISTS paper_annotations (
                 annotation_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, paper_id TEXT NOT NULL,
                 paper_version INTEGER NOT NULL, page INTEGER NOT NULL,
@@ -161,7 +165,21 @@ def _write(conn: sqlite3.Connection, task: Task, old: Task | None) -> Task:
     return saved
 
 
-def save_task(task: Task) -> Task:
+def writing_context(task_id: str, draft_id: str) -> tuple[str, list[str]]:
+    """Local revision context. It is not part of reference or export data."""
+    with _connect(_path) as conn:
+        row = conn.execute("SELECT intent,instructions FROM writing_context WHERE task_id=? AND draft_id=?",
+                           (task_id, draft_id)).fetchone()
+    if row is None:
+        return "", []
+    try:
+        instructions = json.loads(row[1])
+    except (ValueError, TypeError):
+        return row[0], []
+    return row[0], [item for item in instructions if isinstance(item, str)] if isinstance(instructions, list) else []
+
+
+def save_task(task: Task, *, context: tuple[str, str, list[str]] | None = None) -> Task:
     with _connect(_path, write=True) as conn:
         try:
             old = _read(conn, task.task_id)
@@ -169,7 +187,15 @@ def save_task(task: Task) -> Task:
             if task.revision != 0:
                 raise
             old = None
-        return _write(conn, task, old)
+        saved = _write(conn, task, old)
+        if context is not None:
+            draft_id, intent, instructions = context
+            if not any(d.draft_id == draft_id for d in saved.drafts):
+                raise ValueError("无法保存上下文：找不到对应草稿。")
+            conn.execute("""INSERT INTO writing_context VALUES (?, ?, ?, ?)
+                ON CONFLICT(task_id,draft_id) DO UPDATE SET intent=excluded.intent, instructions=excluded.instructions
+            """, (saved.task_id, draft_id, intent, json.dumps(instructions, ensure_ascii=False)))
+        return saved
 
 
 def update_task(task_id: str, change: Callable[[Task], Task]) -> Task:
@@ -194,6 +220,7 @@ def _delete(task_id: str) -> list[str]:
         paths = [row[0] for row in conn.execute("SELECT path FROM uploads WHERE task_id=?", (task_id,))]
         conn.execute("DELETE FROM uploads WHERE task_id=?", (task_id,))
         conn.execute("DELETE FROM evidence_notes WHERE task_id=?", (task_id,))
+        conn.execute("DELETE FROM writing_context WHERE task_id=?", (task_id,))
         conn.execute("DELETE FROM paper_annotations WHERE task_id=?", (task_id,))
         return paths
 
