@@ -311,8 +311,11 @@ def test_literature_page_import_save_and_return_to_evidence(source_task, monkeyp
     assert page.number_input[0].value == 3
     assert "A ball falls to the ground." in page.code[0].value
     assert page.get("component_instance")
+    page.segmented_control[0].set_value("全部摘录").run()
+    assert not page.number_input
+    assert page.segmented_control[0].options == ["文献库", "摘录库"]
     page.segmented_control[0].set_value("文献库").run()
-    page.segmented_control[0].set_value("证据阅读").run()
+    next(button for button in page.button if button.label == "打开").click().run()
     assert page.number_input[0].value == 3
 
 
@@ -344,7 +347,10 @@ def test_excerpt_index_and_original_selection(source_task, monkeypatch, local_st
     database.save_task(replace(task, evidence=[item]))
     database.save_task(Task("Other", "Another task"))
     app = AppTest.from_file(ROOT / "app.py", default_timeout=10).run()
-    app.button(key="workspace-nav:excerpts").click().run()
+    if app.session_state["workspace_page"] != "文献与摘录":
+        app.button(key="workspace-nav:sources").click().run()
+    app.segmented_control[0].set_value("全部摘录").run()
+    assert not app.number_input
     assert not app.exception
     app.main.text_input[0].set_value("absent")
     next(b for b in app.button if b.label == "搜索").click().run()
@@ -393,14 +399,20 @@ def test_reading_ai_overview_and_search(source_task, local_store, monkeypatch):
     assert "ground" not in post.call_args.kwargs["json"]["messages"][0]["content"]
     click("保存并定位原文")
     assert app.number_input[0].value == 3
-    app.button(key="workspace-nav:excerpts").click().run()
+    if app.session_state["workspace_page"] != "文献与摘录":
+        app.button(key="workspace-nav:sources").click().run()
+    app.segmented_control[0].set_value("全部摘录").run()
+    assert not app.number_input
     app.main.text_input[0].set_value("掉落的物体")
     click("搜索")
     assert {"编辑大意", "查看原文"} <= {b.label for b in app.button}
     click("编辑大意")
     assert app.text_area[0].value == "全文介绍了小球下落。"
     assert post.call_count == 3
-    app.button(key="workspace-nav:excerpts").click().run()
+    if app.session_state["workspace_page"] != "文献与摘录":
+        app.button(key="workspace-nav:sources").click().run()
+    app.segmented_control[0].set_value("全部摘录").run()
+    assert not app.number_input
     post.side_effect = requests.ConnectionError("offline")
     app.main.text_input[0].set_value("ball")
     click("搜索")

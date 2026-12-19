@@ -2,13 +2,16 @@
 import json
 from dataclasses import asdict, replace
 from functools import partial
+from pathlib import Path
 
-from core import database as db, rehearsal
+from core import database as db, rehearsal, rehearsal_ui
 from core.navigation import navigate, review_button
 from core.models import Task
 from literature import reading, reading_ui
 from literature.evidence import distinct_evidence, resolve_evidence
 from generation import live_ui, live
+from review import page as review_page
+from literature.page import _selection as _pdf_selection
 from generation.prompts import build_request
 from generation.qwen_client import generate
 from generation.summary import parse_summary
@@ -156,17 +159,15 @@ def _evidence_workspace(st, task, key, current, evidence, papers, label, saved, 
             widget = f"{key}:pick:{ref}"
             if widget not in st.session_state:
                 st.session_state[widget] = ref in selected
-            st.checkbox(label(ref), key=widget, on_change=toggle, args=(ref,))
+            select, action = st.columns([4, 1.6])
+            select.checkbox(label(ref), key=widget, on_change=toggle, args=(ref,))
+            with action:
+                _source_button(st, key, ref, evidence, papers, "selection")
             st.text(evidence[ref].text)
             st.divider()
     ids = tuple(i for i in current if i in selected)
     if active := st.session_state.get(key + ":active-draft"):
         st.session_state[f"{key}:conversation-evidence:{active}"] = list(ids)
-    if ids:
-        with st.expander(f"已选材料（{len(ids)} 条）"):
-            for ref in ids:
-                st.caption(label(ref))
-                st.text(evidence[ref].text)
     return ids
 
 
@@ -231,7 +232,53 @@ def _selected_evidence(st, key, evidence, papers):
                  and item.paper_version == papers[item.paper_id].version)
 
 
-def _pending_evidence(st, ids, label, evidence, *, ai):
+def _source_button(st, key, ref, evidence, papers, where):
+    item = evidence.get(ref)
+    paper = papers.get(item.paper_id) if item else None
+    if not paper or item.paper_version != paper.version:
+        return
+    label = "定位原文" if item.page and paper.pdf_path else "查看摘要"
+    def locate():
+        st.session_state[key + ":source"] = ref
+        st.session_state[key + ":source-jump"] = st.session_state.get(key + ":source-jump", 0) + 1
+    st.button(label, key=f"{key}:locate:{where}:{ref}", on_click=locate)
+
+
+def _writing_source(st, task, key, ref):
+    with st.container(key="rm-pdf-workspace"):
+        header, close = st.columns([3, 1.5])
+        header.subheader("原文对照")
+        close.button("返回证据列表", key=key + ":source-close",
+                     on_click=lambda: st.session_state.pop(key + ":source", None))
+        try:
+            paper, item = resolve_evidence(task, ref)
+        except (KeyError, ValueError, OSError) as exc:
+            st.warning(f"暂时无法定位原文：{exc}")
+            return
+        if item.page is not None:
+            st.caption(f"{paper.title} · 第 {item.page} 页")
+            _pdf_selection(key="rm-writing-selection", height=0)
+        review_page.show_pdf(st, task.task_id, (ref, paper, item, st.session_state[key + ":source-jump"]))
+
+
+def _writing_review(st, task, view):
+    if task.mode == "mock":
+        rehearsal_ui.review(task.task_id)
+        return
+    if view == "export":
+        review_page.render_panel(task.task_id, exporting=True)
+        return
+    with st.container(key="rm-pdf-workspace"):
+        st.html(Path(__file__).parent.parent / "literature" / "reader.html")
+        _pdf_selection(key="rm-writing-review-selection", height=0)
+        reader, controls = st.columns([3, 1.25], gap="small")
+        with controls, st.container(key="rm-reader-review", border=False):
+            source = review_page.render_panel(task.task_id)
+        with reader, st.container(key="rm-reader-document"):
+            review_page.show_pdf(st, task.task_id, source)
+
+
+def _pending_evidence(st, key, ids, label, evidence, papers, *, ai):
     if not ids:
         return
     with st.expander(f"已选但未引用（{len(ids)} 条）", expanded=True):
@@ -239,6 +286,7 @@ def _pending_evidence(st, ids, label, evidence, *, ai):
                    if ai else "这些证据尚未用于当前草稿，可以随你新写的观点一并保存。")
         for ref in ids:
             st.caption(label(ref))
+            _source_button(st, key, ref, evidence, papers, "pending")
             st.text(evidence[ref].text)
 
 
@@ -271,7 +319,7 @@ def _paragraph_workspace(st, task, key, label, evidence, papers, saved, *, ai):
     if active not in options:
         st.info("填写写作意图并选择证据，生成的段落将在这里显示。"
                 if ai else "你保存的观点会显示在这里。")
-        _pending_evidence(st, selected_refs, label, evidence, ai=ai)
+        _pending_evidence(st, key, selected_refs, label, evidence, papers, ai=ai)
         return
     draft = options[active]
     stale = any(ref not in evidence or evidence[ref].paper_id not in papers
@@ -307,8 +355,9 @@ def _paragraph_workspace(st, task, key, label, evidence, papers, saved, *, ai):
                     st.caption("此条证据已不可用。")
                     continue
                 st.caption(label(ref))
+                _source_button(st, key, ref, evidence, papers, "cited")
                 st.text(evidence[ref].text)
-        _pending_evidence(st, pending_refs, label, evidence, ai=ai)
+        _pending_evidence(st, key, pending_refs, label, evidence, papers, ai=ai)
         actions, review_col = st.columns(2)
         if actions.button("保存修改", disabled=not changed or stale):
             try:
@@ -322,7 +371,7 @@ def _paragraph_workspace(st, task, key, label, evidence, papers, saved, *, ai):
             except (ValueError, RuntimeError) as error:
                 st.error(str(error))
         with review_col:
-            review_button(disabled=changed or stale, primary=False)
+            review_button(disabled=changed or stale, primary=False, draft_id=draft.draft_id)
     if stale:
         st.warning("部分原文来源版本已变化，请重新选择证据。")
         return
@@ -361,9 +410,20 @@ def render(task_id: str) -> None:
 
     task = db.load_task(task_id)
     key = f"writing:{task_id}"
-    st.title("AI 写作")
+    st.title("写作")
     st.caption(f"{task.name}　·　{len(task.evidence)} 条证据　·　{len(task.drafts)} 条草稿")
     real = task.mode == "live"
+    stages = {"write": "写作", "review": "审核"}
+    if real:
+        stages["export"] = "导出"
+    stage_key = key + ":view"
+    if st.session_state.get(stage_key) not in stages:
+        st.session_state[stage_key] = "write"
+    view = st.segmented_control("写作流程", list(stages), format_func=stages.get,
+                                required=True, key=stage_key, label_visibility="collapsed")
+    if view in ("review", "export"):
+        _writing_review(st, task, view)
+        return
     if real:
         st.caption(f"{live.provider_label()} · 根据写作意图和选定原文辅助撰写。")
         if st.session_state.pop(key + ":usage_error", False):
@@ -400,8 +460,12 @@ def render(task_id: str) -> None:
             ai = method == "AI 写"
             intent = _writing_intent(st, key, current) if ai else ""
         with left, st.container(border=True):
-            ids = _evidence_workspace(st, task, key, current, evidence, papers, label, saved,
-                                      intent=intent, ai=ai)
+            if source_ref := st.session_state.get(key + ":source"):
+                _writing_source(st, task, key, source_ref)
+                ids = _selected_evidence(st, key, evidence, papers)
+            else:
+                ids = _evidence_workspace(st, task, key, current, evidence, papers, label, saved,
+                                          intent=intent, ai=ai)
         # Searching can create a request record and advance the task revision.
         task = db.load_task(task_id)
         with right:
