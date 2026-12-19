@@ -238,7 +238,7 @@ def test_manual_mode_keeps_evidence_and_unsaved_text_without_network(setup_live)
 
 
 @pytest.mark.parametrize("bad_data", [b"{", b"[]", b'{"request_id":"other"}', b"\xff"])
-def test_bad_metric_does_not_hide_other_records_or_drafts(setup_live, bad_data):
+def test_call_records_remain_off_the_writing_screen(setup_live, bad_data):
     task, req, post = setup_live
     allow(req)
     saved = _save_generated(task, req)
@@ -248,9 +248,9 @@ def test_bad_metric_does_not_hide_other_records_or_drafts(setup_live, bad_data):
     path = db.DATA_DIR / "exports" / f"usage-{second.request_id}.json"
     path.write_bytes(bad_data)
     app = _writing_app()
-    assert len(app.dataframe) == 1
-    assert app.dataframe[0].value["request_id"].tolist() == [req.request_id]
-    assert any("用量" in w.value for w in app.warning)
+    assert not app.dataframe
+    assert not any("调用记录" in panel.label for panel in app.expander)
+    assert not any("同济大学" in caption.value or "阿里云" in caption.value for caption in app.caption)
     assert any(t.value == saved.drafts[0].claim for t in app.text_area)
     assert path.read_bytes() == bad_data
     post.assert_called_once()

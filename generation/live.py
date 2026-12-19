@@ -130,7 +130,7 @@ def send(request):
         reason = {401: "请核对密钥和地域", 403: "请检查模型权限及额度",
                   429: "请求受限，请检查配额", 400: "请检查模型名和参数"}.get(
                       response.status_code, "请检查模型服务状态")
-        raise RuntimeError(f"{provider_label()} 返回 HTTP {response.status_code}，{reason}。未自动重试。")
+        raise RuntimeError(f"AI 服务返回 HTTP {response.status_code}，{reason}。未自动重试。")
     try:
         data = response.json()
         choice = data["choices"][0]

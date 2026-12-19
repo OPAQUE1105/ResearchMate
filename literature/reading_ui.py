@@ -25,7 +25,7 @@ def _assistant(task, kind, value, key, label):
         try:
             live_ui.record(req, result)
         except OSError:
-            st.warning("用量记录写入失败。")
+            pass  # 记录失败不影响显示结果。
         return reading.parse_result(kind, result.text)
     except (PermissionError, ValueError, RuntimeError, OSError) as exc:
         st.error(str(exc))
@@ -42,7 +42,7 @@ def search_box(task, key, *, placeholder, label="搜索", initial="", assist=Tru
         submitted = action.form_submit_button("搜索", icon=":material/search:",
                                               type="primary", width="stretch")
         if assisted:
-            st.caption(f"AI 辅助搜索 · 搜索词发送至{live.provider_label()}，论文和摘录在本机检索。")
+            st.caption("AI 辅助搜索 · 仅发送搜索词给 AI，论文、摘录和备注在本机检索。")
 
     if submitted:
         terms = reading.local_terms(query)
@@ -57,7 +57,7 @@ def search_box(task, key, *, placeholder, label="搜索", initial="", assist=Tru
                 try:
                     live_ui.record(req, result)
                 except OSError:
-                    st.warning("用量记录写入失败。")
+                    pass  # 记录失败不影响显示结果。
                 terms = list(dict.fromkeys(terms + reading.parse_result("search", result.text)))
             except (PermissionError, ValueError, RuntimeError, OSError):
                 notice = "AI 暂不可用，已显示本地关键词匹配结果。"

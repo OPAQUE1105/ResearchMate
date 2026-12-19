@@ -44,8 +44,7 @@ def _save_generated(task, request, *, revision_of=None, english_only=False):
         try:
             live_ui.record(request, result)
         except OSError:
-            import streamlit as st
-            st.session_state[f"writing:{task.task_id}:usage_error"] = True
+            pass  # 用量记录写入失败不影响保存草稿。
     drafts = ([parse_summary(task, request, result)] if request.kind == "summary"
               else parse_synthesis(task, request, result))
     if request.writing_intent:
@@ -186,10 +185,9 @@ def _reference_list(st, task, key, refs, evidence, papers, label):
 def _generate_workspace(st, task, key, ids, intent, saved):
     try:
         live_ui.discard_preview(task)
-        provider = live.provider_label()
         current = st.session_state.get(key + ":active-draft")
         more = "，如继续已有草稿，也会发送该草稿和修改要求" if current else ""
-        st.caption(f"点击生成会向 {provider} 发送写作意图、本段引用的原文和少量相关背景{more}。"
+        st.caption(f"点击生成会向 AI 发送写作意图、本段引用的原文和少量相关背景{more}。"
                        "不发送整篇论文。")
         if st.button("生成草稿", type="primary", width="stretch",
                      disabled=not (intent.strip() and ids), key=key + ":generate"):
@@ -342,7 +340,7 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
         changed = ((text.strip(), english.strip()) != (draft.claim, draft.english)
                    or set(refs) != set(draft.evidence_ids))
         if ai and not draft.english:
-            st.caption(f"补生成只向 {live.provider_label()} 发送已保存的中文和本段引用，不发送论文全文。"
+            st.caption("补生成只向 AI 发送已保存的中文和本段引用，不发送论文全文。"
                        "改过引用时请先保存。")
             if st.button("补生成英文", key=f"{key}:complete-en:{draft.draft_id}",
                          disabled=stale or changed or not draft.evidence_ids):
@@ -402,7 +400,7 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
             st.write(message)
         with st.chat_message("assistant"):
             st.caption("已更新上方草稿")
-    st.caption(f"发送修改要求时，{live.provider_label()} 会收到当前草稿、修改要求、本段引用和少量相关背景；不发送整篇论文。")
+    st.caption("发送修改要求时，AI 会收到当前草稿、修改要求、本段引用和少量相关背景；不发送整篇论文。")
     prompt = st.chat_input("例如：缩短到 200 字，突出方法差异", key=f"{key}:chat:{draft.draft_id}", max_chars=2000)
     if prompt:
         refs = selected_refs
@@ -451,10 +449,8 @@ def render(task_id: str) -> None:
             task = db.save_task(refreshed)
             st.warning("部分确认因原文更新已失效，请重新核对。")
     if real:
-        st.caption(f"{live.provider_label()} · 根据写作意图和选定原文辅助撰写。")
-        if st.session_state.pop(key + ":usage_error", False):
-            st.warning("本次用量记录写入失败，请查阅模型服务控制台。")
-        live_ui.show_metrics(task)
+        st.caption("AI 根据写作意图和本段引用辅助撰写。")
+        live_ui.show_pending_requests(task)
     else:
         st.caption("本地模拟，仅按已收录的原文匹配预写内容。其他摘录可手写观点，不会发送给模型。")
     if message := st.session_state.pop(key + ":notice", None):

@@ -91,7 +91,7 @@ def _read_metric(path, request_id):
                                     "input_tokens", "output_tokens", "estimated_cny")}
 
 
-def show_metrics(task):
+def show_pending_requests(task):
     import streamlit as st
 
     outstanding = [c for c in task.consents if c.status in ("pending", "allowed")]
@@ -101,26 +101,3 @@ def show_metrics(task):
                 if st.button(f"撤销 {c.request_id[:8]}", key=f"revoke:{c.request_id}"):
                     consent.revoke_consent(task.task_id, c.request_id)
                     st.rerun()
-    rows = []
-    skipped = 0
-    for c in reversed(task.consents):
-        if c.status != "consumed" or len(c.request_id) != 32 or not c.request_id.isalnum():
-            continue
-        path = db.DATA_DIR / "exports" / f"usage-{c.request_id}.json"
-        try:
-            rows.append(_read_metric(path, c.request_id))
-        except FileNotFoundError:
-            continue  # 请求超时或失败时可能没有用量记录。
-        except (OSError, ValueError, RecursionError):
-            skipped += 1
-    if skipped:
-        st.warning(f"已跳过 {skipped} 条损坏或无法读取的用量记录，草稿不受影响。")
-    if rows:
-        with st.expander("真实调用记录（最新在前）", expanded=False):
-            st.caption("Token 与耗时来自调用记录。人民币估算未扣除免费额度或缓存优惠，以服务账单为准；同济调用不估算人民币费用。")
-            st.dataframe(rows, hide_index=True, column_config={
-                "estimated_cny": st.column_config.NumberColumn("估算费用（元）", format="%.7f"),
-                "elapsed_ms": "耗时（毫秒）", "input_tokens": "输入 Token",
-                "output_tokens": "输出 Token", "kind": "类型", "model": "模型", "request_id": "请求 ID",
-            })
-            st.download_button("下载用量记录", json.dumps(rows, indent=2), file_name="qwen-usage.json")
