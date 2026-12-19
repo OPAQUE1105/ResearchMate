@@ -353,7 +353,7 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
                     st.warning(str(error))
         if changed:
             st.warning("还有未保存的修改；保存后需要重新确认。")
-        save_col, confirm_col, download_col = st.columns(3)
+        save_col, confirm_col = st.columns(2)
         if save_col.button("保存修改", disabled=not changed, key=editor_key + ":save"):
             try:
                 claim, en = text.strip(), english.strip()
@@ -378,8 +378,7 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
                 saved("已确认这段，可纳入整篇导出。")
             except (ValueError, RuntimeError, PermissionError) as error:
                 st.error(str(error))
-        with download_col:
-            review_page.draft_download(st, task, draft, disabled=changed or stale, key=editor_key)
+        review_page.draft_download(st, task, draft, disabled=changed or stale, key=editor_key)
         if st.button("不采用本段", key=editor_key + ":reject", disabled=changed or draft.status == "rejected"):
             db.save_task(approval.review_draft(task, draft.draft_id, approve=False))
             saved("本段保留在历史中，不纳入整篇导出。")

@@ -97,6 +97,10 @@ def draft_download(st, task, draft, *, disabled=False, key):
                        mime="application/x-bibtex", width="stretch", disabled=not bib,
                        on_click="ignore", key=key + ":download-bib",
                        help="仅包含该段实际引用的文献；引用键和 Word 中一致。")
+    if bib:
+        with st.expander("查看本段 BibTeX 代码"):
+            st.code(bib.decode("utf-8"), language="latex")
+
 
 
 
@@ -145,6 +149,10 @@ def _export_panel(st, task) -> None:
             st.download_button("下载整篇参考文献 .bib", bib, "ResearchMate.bib",
                                mime="application/x-bibtex", disabled=not bib,
                                on_click="ignore", key="export:download-bib")
+            if bib:
+                with st.expander("查看整篇 BibTeX 代码"):
+                    st.code(bib.decode("utf-8"), language="latex")
+
 
 
 

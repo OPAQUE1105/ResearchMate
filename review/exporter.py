@@ -39,17 +39,23 @@ _BIB_TEXT_ESCAPE = str.maketrans({
 
 
 def _bib_entry(paper):
-    # The metadata schema has no publication type. Do not guess when the venue
-    # doesn't tell us enough to pick a BibTeX type with the right fields.
+    # The metadata schema has no publication type. Only use a specific type
+    # where the known venue or DOI supports it.
     venue = (paper.venue or "").strip()
-    if venue and (paper.volume or paper.issue or re.search(r"\bjournal\b", venue, re.I)):
+    doi = (paper.doi or "").removeprefix("https://doi.org/").removeprefix("doi:").strip()
+    anthology = re.fullmatch(r"10\.18653/v1/(\d{4}\.acl-(long|short)\.\d+)", doi, re.I)
+    if anthology:
+        kind, venue_field = "inproceedings", "booktitle"
+        if not venue or "/" in venue:
+            venue = f"Proceedings of the Annual Meeting of the Association for Computational Linguistics ({anthology.group(1)[:4]})"
+    elif venue and (paper.volume or paper.issue or re.search(r"\bjournal\b", venue, re.I)):
         kind, venue_field = "article", "journal"
     elif re.search(r"\b(proceedings|conference|symposium|workshop)\b", venue, re.I):
         kind, venue_field = "inproceedings", "booktitle"
     else:
         kind, venue_field = "misc", "howpublished"
+    url = (f"https://aclanthology.org/{anthology.group(1)}/" if anthology else (paper.url or "").strip())
     # Protect capitalization in titles, including technical acronyms.
-    doi = (paper.doi or "").removeprefix("https://doi.org/").removeprefix("doi:").strip()
     fields = [
         ("title", " ".join(paper.title.split()).translate(_BIB_TEXT_ESCAPE)),
         ("author", " and ".join(authors(paper)).translate(_BIB_TEXT_ESCAPE)),
@@ -60,7 +66,7 @@ def _bib_entry(paper):
         ("pages", re.sub(r"(?<=\d)\s*[–—-]\s*(?=\d)", "--", paper.pages or "").translate(_BIB_TEXT_ESCAPE)),
         # URL and DOI are identifiers, not prose; preserve valid special characters.
         ("doi", doi.replace("{", "%7B").replace("}", "%7D")),
-        ("url", (paper.url or "").strip().replace("{", "%7B").replace("}", "%7D")),
+        ("url", url.replace("{", "%7B").replace("}", "%7D")),
     ]
     arxiv_id = None
     if kind == "misc":
@@ -126,8 +132,15 @@ def _document(task, drafts):
         para.paragraph_format.first_line_indent = Inches(-0.5)
         for text, italic in reference_parts(paper, suffix):
             para.add_run(text).italic = italic
-        key = para.add_run(f"\nBibTeX 键：{_bib_key(paper)}")
-        key.font.name = "Consolas"
+    if plan:
+        document.add_heading("BibTeX", level=1)
+        for paper, _ in plan:
+            code = document.add_paragraph()
+            code.paragraph_format.keep_together = True
+            code.paragraph_format.space_after = Pt(10)
+            run = code.add_run(_bib_entry(paper))
+            run.font.name = "Consolas"
+            run.font.size = Pt(9)
     return document
 
 

@@ -448,7 +448,7 @@ def test_evidence_note_is_editable_and_searches_locally_without_model_disclosure
 def test_from_uploaded_pdf_to_word_without_confirming_by_download(setup_live):
     from io import BytesIO
     from docx import Document
-    from review.exporter import export_draft_docx, export_docx
+    from review.exporter import export_draft_bib, export_draft_docx, export_docx
     import pymupdf
 
     task, _, post = setup_live
@@ -498,7 +498,9 @@ def test_from_uploaded_pdf_to_word_without_confirming_by_download(setup_live):
     assert any('data-rm-pdf-target=' in item.value for item in app.html)
     version_one = export_draft_docx(task.task_id, original.draft_id, original.version)
     assert db.load_task(task.task_id).drafts[-1].status == "pending"
-    assert "BibTeX 键：" in "\n".join(p.text for p in Document(BytesIO(version_one)).paragraphs)
+    bib = export_draft_bib(task.task_id, original.draft_id, original.version).decode().strip()
+    assert bib in [p.text for p in Document(BytesIO(version_one)).paragraphs]
+    assert any(code.value.strip() == bib for code in app.code)
 
     next(t for t in app.text_area if t.label == "中文").set_value("实验中，编译器反馈提高了测试通过率。").run()
     assert next(b for b in app.get("download_button") if b.label == "下载本段 Word").proto.disabled
@@ -515,7 +517,7 @@ def test_from_uploaded_pdf_to_word_without_confirming_by_download(setup_live):
     document = Document(export_docx(task.task_id, db.DATA_DIR / "exports" / "test-flow.docx"))
     words = "\n".join(p.text for p in document.paragraphs)
     assert changed.claim in words and original.english in words
-    assert "BibTeX 键：" in words and "私人备注" not in words
+    assert bib in words and "BibTeX 键：" not in words and "私人备注" not in words
     assert post.call_count == 2
 
 def test_switch_saved_draft_handles_stale_display_labels_and_common_prefix(setup_live):
