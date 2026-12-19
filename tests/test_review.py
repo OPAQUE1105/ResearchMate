@@ -78,3 +78,19 @@ def test_citations():
     assert format_reference(paper) == "Smith, J., & Jones, P. (2024). Article. Journal, 2(1), 10–20. https://doi.org/10.1234/example"
     missing = Paper("Untitled", "", paper_id="m")
     assert format_citation(missing) == "(“Untitled”, n.d.)"
+
+
+def test_review_page(local_store):
+    from streamlit.testing.v1 import AppTest
+    from core.config import ROOT
+
+    task = sample("live")
+    draft = approval.create_manual_draft(task, "待审核观点", ("e",))
+    db.save_task(replace(task, drafts=[draft]))
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+    app.sidebar.radio[0].set_value("审核与导出").run()
+    assert not app.exception
+    next(b for b in app.button if b.label == "批准当前版本").click().run()
+    next(b for b in app.button if b.label == "批准当前综述并允许导出").click().run()
+    assert not app.exception and not app.error
+    assert any(b.label == "下载 Word" for b in app.get("download_button"))
