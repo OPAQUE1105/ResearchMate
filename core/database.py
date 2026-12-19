@@ -48,6 +48,13 @@ def init_db(path: Path = DATA_DIR / "researchmate.sqlite3") -> None:
                 task_id TEXT NOT NULL, evidence_id TEXT NOT NULL,
                 note TEXT NOT NULL, PRIMARY KEY(task_id, evidence_id)
             );
+            CREATE TABLE IF NOT EXISTS paper_annotations (
+                annotation_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, paper_id TEXT NOT NULL,
+                paper_version INTEGER NOT NULL, page INTEGER NOT NULL,
+                text TEXT NOT NULL, note TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS paper_annotation_scope ON paper_annotations (task_id, paper_id);
+
         """)
     _path = path
 
@@ -187,6 +194,7 @@ def _delete(task_id: str) -> list[str]:
         paths = [row[0] for row in conn.execute("SELECT path FROM uploads WHERE task_id=?", (task_id,))]
         conn.execute("DELETE FROM uploads WHERE task_id=?", (task_id,))
         conn.execute("DELETE FROM evidence_notes WHERE task_id=?", (task_id,))
+        conn.execute("DELETE FROM paper_annotations WHERE task_id=?", (task_id,))
         return paths
 
 
