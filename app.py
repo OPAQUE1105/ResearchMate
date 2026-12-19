@@ -20,6 +20,9 @@ def main() -> None:
     demo = json.loads(DEMO_FILE.read_text(encoding="utf-8"))
     st.sidebar.title("ResearchMate")
     selected = st.sidebar.radio("工作区", list(pages))
+    if selected == "AI 写作":
+        writing.render(demo["task_id"])
+        return
     st.sidebar.caption("开发预览 · 仅使用合成样例")
     pages[selected].render(demo["task_id"])
     with st.expander("查看联调样例"):

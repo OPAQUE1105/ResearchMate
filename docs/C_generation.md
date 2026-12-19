@@ -25,12 +25,37 @@
 - 模块 [generation](../generation/)，入口 `page.py`，分支建议 `feature/generation`
 - 测试 [test_generation.py](../tests/test_generation.py) · [接口约定](README.md) · [全组分工](../README.md)
 
-| 场景 | 操作与输入 | 预期 | 实测与证据 | 状态 |
-|---|---|---|---|---|
-| 正常流程 | | | | 待测 |
-| 异常与恢复 | | | | 待测 |
+### 离线模拟版
 
-- 版本、运行方法、交接对象与文件位置：
-- 设计选择、备选方案与理由：
-- AI 编程建议、人工修正和复测结果：
-- 演示步骤、限制与备用方案：
+在仓库根目录运行 `python -m generation.demo`，无需第三方依赖即可生成三条摘要与两条综述观点，并将 JSON 保存到 data/exports。每次生成独立文件。
+
+如需运行交互页面，在仓库根目录执行以下命令。仅运行本阶段页面和测试时，安装 Streamlit 即可。
+
+```powershell
+python -m pip install streamlit
+python -m streamlit run app.py
+python -m unittest discover -s tests -v
+```
+
+1. 在侧栏选择「AI 写作」。默认勾选三篇论文，展开证据查看英文片段和 PDF 页码。
+2. 展开「完整请求预览」，核对模型为 mock、地址为 local://mock。点击「模拟生成」，获得两条可独立审核的综述观点。展开观点下的证据 ID，逐一核对来源。
+3. 切换至「单篇摘要」，依次选择三篇论文并生成。每次追加草稿，已有内容保留。
+4. 修改一条观点并保存，确认版本递增。下载 JSON 交给 D，关闭会话前请自行保留下载文件。
+
+| 场景 | 预期与检查方法 |
+|---|---|
+| 三篇摘要、三种双篇组合及三篇综述 | 每条保留对应证据 ID，整篇综述覆盖至少两篇论文 |
+| 只选一篇生成综述 | 提示至少选择两篇，保留已有草稿 |
+| 未选引用、未知引用、过期版本、请求错配 | 整批阻止写入，避免部分无效内容进入审核 |
+| 更改正文 | 版本加一，回到 pending，清除相关批准和最终批准 |
+| live 模式、样例之外的原文 | 拒绝生成，无网络调用 |
+
+**交接文件**
+
+- [演示输入](../samples/video-physics-evidence.json) 来自 B 的 feature/literature 提交 e81996c，原路径为 samples/papers/video-physics/video-physics-evidence.json。副本可独立运行，无需本地 PDF。
+- [模拟样稿](../samples/video-physics-mock.json) 为 Task 快照，含三条摘要和两条组成一段综述的观点。导入时将每条 Draft 的 evidence_ids 转为 tuple。均为 mock、v1、pending。
+- [自动测试](../tests/test_generation.py) 包括模拟生成、引用校验、编辑和页面切换。
+
+**范围和限制**
+
+每篇只有一条英文证据，中文摘要仅概括片段。按原文匹配预写释义，避免改变勾选顺序导致引用错配。系统仅校验证据归属和版本，观点是否受原文支持仍需人工核对。页面使用独立的样例任务和会话缓存，尚未连接 A 的数据库、D 的审批或真实 Qwen。未实测模型耗时、Token、费用和生成质量。
