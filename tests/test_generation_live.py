@@ -504,3 +504,62 @@ def test_from_uploaded_pdf_to_word_without_confirming_by_download(setup_live):
     assert changed.claim in words and original.english in words
     assert "BibTeX 键：" in words and "私人备注" not in words
     assert post.call_count == 2
+
+def test_switch_saved_draft_handles_stale_display_labels_and_common_prefix(setup_live):
+    from review.approval import create_manual_draft
+
+    task, _, post = setup_live
+    old = create_manual_draft(task, "第一段的历史显示文本", ("e",))
+    common = "相同的段落开头" * 12
+    first = create_manual_draft(task, common + "第一段", ("e",))
+    second = create_manual_draft(task, common + "第二段", ("e",))
+    task = db.save_task(replace(task, drafts=[old, first, second]))
+    app = _writing_app()
+    def pick(value, *, wire=False):
+        widget = next(s for s in app.selectbox if s.label == "切换段落")
+        if wire:
+            states = app._tree.get_widget_states()
+            next(state for state in states.widgets if state.id == widget.id).string_value = value
+            app._run(states)
+        else:
+            widget.set_value(value).run()
+        assert not app.exception and not app.error
+        return next(t.value for t in app.text_area if t.label == "中文")
+
+    assert pick("已经过期的显示文字", wire=True) == second.claim
+    assert pick(old.claim[:65], wire=True) == old.claim
+    assert pick(common[:65], wire=True) == old.claim
+    assert pick(first.draft_id) == first.claim
+    assert pick(second.draft_id) == second.claim
+    assert db.load_task(task.task_id).drafts == task.drafts
+    post.assert_not_called()
+
+def test_writing_search_finds_ordinary_and_updated_annotation_notes_privately(setup_live):
+    import pymupdf
+    from core.models import Metadata
+    from literature import annotations, pdf_parser
+
+    task, _, post = setup_live
+    with pymupdf.open() as doc:
+        doc.new_page().insert_text((72, 72), "A captured original sentence.", fontsize=12)
+        paper = pdf_parser.import_pdf_bytes(task, Metadata("Marked Paper", "Lin"), doc.tobytes())
+    task = db.save_task(replace(task, papers=[*task.papers, paper]))
+    mark = annotations.add(task.task_id, paper.paper_id, paper.version, 1,
+                           "A captured original sentence.", "pine 私密备注其余内容")
+    post.return_value.json.return_value["choices"][0]["message"]["content"] = '{"terms":["unrelated"]}'
+    app = _writing_app()
+    app.text_input(key=f"writing:{task.task_id}:search:q").set_value("pine")
+    _click(app, "搜索")
+    assert any(b.label == "查看批注" for b in app.button)
+    assert [item.evidence_id for item in db.load_task(task.task_id).evidence] == ["e"]
+    assert "私密备注其余内容" not in post.call_args.kwargs["json"]["messages"][0]["content"]
+    _click(app, "查看批注")
+    assert any(t.value == mark.note for t in app.text)
+    evidence_id = annotations.promote(task.task_id, mark.annotation_id)
+    annotations.update_note(task.task_id, mark.annotation_id, "maple 更新后的私密备注", expected=mark.note)
+    app = _writing_app()
+    app.text_input(key=f"writing:{task.task_id}:search:q").set_value("maple")
+    _click(app, "搜索")
+    assert app.checkbox(key=f"writing:{task.task_id}:pick:{evidence_id}")
+    assert not any(b.label == "查看批注" for b in app.button)
+    assert "更新后的私密备注" not in post.call_args.kwargs["json"]["messages"][0]["content"]

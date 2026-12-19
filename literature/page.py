@@ -58,21 +58,55 @@ def _open_excerpt(task, item):
     st.session_state[f"{key}:view"] = _READER
 
 
+
+def open_annotation(task, mark):
+    key = f"literature:{task.task_id}"
+    _jump_annotation(key, mark)
+    st.session_state[f"{key}:tool"] = "原句摘录"
+    st.session_state["next_task"] = task.task_id
+    st.session_state["workspace_page"] = "文献与摘录"
+    st.session_state[f"{key}:view"] = _READER
+
+
+def annotation_search_results(task, matches, *, surface, grouped=True):
+    if not matches:
+        return
+    if grouped:
+        st.markdown("**匹配的阅读批注**")
+    for paper, mark in matches:
+        with st.container(border=True):
+            st.caption(f"{paper.title} · 第 {mark.page} 页 · 阅读批注")
+            st.text(mark.text)
+            if mark.note:
+                st.text(mark.note)
+            st.button("查看批注", key=f"{surface}:annotation-open:{task.task_id}:{mark.annotation_id}",
+                      on_click=open_annotation, args=(task, mark))
+
+
 def excerpts(task_id: str) -> None:
     st.html(_STYLES)
     st.title("摘录库")
     tasks = dict(database.list_tasks())
     left, middle, category = st.columns([1, 1.4, 1.4])
     scope = left.selectbox("任务范围", [None, *tasks], format_func=lambda k: tasks.get(k, "全部任务"))
-    kind = category.radio("摘录类型", ["全部", "原句摘录", "整篇大意"], horizontal=True)
+    kind = category.radio("摘录类型", ["全部", "原句摘录", "整篇大意", "阅读批注"], horizontal=True)
     records = []
     titles = {}
     notes = database.evidence_notes(scope)
+    annotation_notes = {}
+    annotation_records = []
     for tid in tasks:
         if scope and scope != tid:
             continue
         task = database.load_task(tid)
         papers = {p.paper_id: p for p in task.papers}
+        linked, standalone = annotations.search_index(task)
+        annotation_notes.update({(tid, ref): note for ref, note in linked.items()})
+        if kind in ("全部", "阅读批注"):
+            for mark in standalone:
+                paper = papers[mark.paper_id]
+                titles[mark.paper_id] = paper.title
+                annotation_records.append((task, paper, mark))
         for item in [*task.overviews, *reversed(distinct_evidence(task.evidence))]:
             if kind != "全部" and (kind == "整篇大意") != isinstance(item, Overview):
                 continue
@@ -88,7 +122,8 @@ def excerpts(task_id: str) -> None:
             continue
         content = titles[e.paper_id] + " " + e.text
         user_note = notes.get((t.task_id, getattr(e, "evidence_id", "")), "")
-        score = reading.rank(content + " " + user_note, terms) if query else 1
+        annotation_note = annotation_notes.get((t.task_id, getattr(e, "evidence_id", "")), "")
+        score = reading.rank(content + " " + user_note + " " + annotation_note, terms) if query else 1
         if score:
             matches.append((score, t, p, e))
     matches.sort(key=lambda row: -row[0])
@@ -96,8 +131,15 @@ def excerpts(task_id: str) -> None:
     st.caption(f"{len(matches)} 条摘录 · {len({e.paper_id for _, _, e in matches})} 篇论文")
     if error := st.session_state.pop("excerpt-error", None):
         st.error(error)
-    if not matches:
-        st.info("没有符合条件的摘录。可调整筛选条件，或从文献库打开 PDF 选取原文。")
+    annotation_matches = [(t, p, a) for t, p, a in annotation_records
+                          if (not source or source == p.paper_id)
+                          and (not query or reading.rank(" ".join((p.title, a.text, a.note)), terms))]
+    if not matches and not annotation_matches:
+        st.info("没有符合条件的摘录或批注。可调整筛选条件，或从文献库打开 PDF。")
+    if annotation_matches:
+        st.markdown(f"**阅读批注（{len(annotation_matches)} 条）**")
+        for t, p, mark in annotation_matches:
+            annotation_search_results(t, [(p, mark)], surface="index", grouped=False)
     for task, paper, item in matches:
         with st.container(border=True):
             info, action = st.columns([5, 1])

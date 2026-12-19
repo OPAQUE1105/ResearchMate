@@ -39,6 +39,35 @@ def for_paper(task_id: str, paper_id: str, version: int) -> list[Annotation]:
     return [Annotation(*row) for row in rows]
 
 
+
+def search_index(task):
+    """Local note text for existing evidence plus separately searchable underlines."""
+    with db._connect(db._path) as conn:
+        rows = conn.execute(
+            f"SELECT {_FIELDS} FROM paper_annotations WHERE task_id=? ORDER BY rowid DESC",
+            (task.task_id,),
+        ).fetchall()
+    versions = {(p.paper_id, p.version) for p in task.papers}
+    def location(item):
+        return item.paper_id, item.paper_version, item.page, _normalized(item.text)
+    evidence = {}
+    for item in task.evidence:
+        if item.page is not None:
+            evidence.setdefault(location(item), []).append(item.evidence_id)
+    linked, standalone = {}, []
+    for row in rows:
+        mark = Annotation(*row)
+        if (mark.paper_id, mark.paper_version) not in versions:
+            continue
+        refs = evidence.get(location(mark), ())
+        if refs:
+            for ref in refs:
+                linked[ref] = mark.note
+        else:
+            standalone.append(mark)
+    return linked, standalone
+
+
 def _find(conn, task_id, annotation_id):
     row = conn.execute(f"SELECT {_FIELDS} FROM paper_annotations WHERE task_id=? AND annotation_id=?",
                        (task_id, annotation_id)).fetchone()

@@ -6,11 +6,11 @@ from functools import partial
 from core import database as db, rehearsal, rehearsal_ui
 from core.navigation import navigate, review_button
 from core.models import Task
-from literature import reading, reading_ui, notes_ui
+from literature import annotations, reading, reading_ui, notes_ui
 from literature.evidence import distinct_evidence, resolve_evidence
 from generation import live_ui, live
 from review import approval, page as review_page
-from literature.page import _selection as _pdf_selection
+from literature.page import _selection as _pdf_selection, annotation_search_results
 from generation.prompts import build_request
 from generation.qwen_client import generate
 from generation.summary import parse_summary
@@ -111,17 +111,16 @@ def _evidence_workspace(st, task, key, current, evidence, papers, label, saved, 
     st.subheader("选择证据")
     if not current:
         live_ui.discard_preview(task)
-        if not task.papers and st.button("载入三篇演示论文（仅本地）"):
-            live_ui.import_sources(task)
-            saved("演示证据已载入，尚未发送。")
         st.info("请先保存论文原文作为写作证据。")
         st.button("整理文献", type="primary", on_click=navigate, args=("文献库",))
-        return ()
+        if not task.papers:
+            return ()
 
     if ai:
         st.button("使用写作意图作为搜索词", icon=":material/auto_awesome:", disabled=not intent.strip(),
                   on_click=lambda: st.session_state.update({key + ":search:q": intent.strip()[:500]}))
     notes = db.evidence_notes(task.task_id)
+    linked_notes, standalone = annotations.search_index(task)
     query, terms = reading_ui.search_box(task, key + ":search",
                                        placeholder="搜索论文、原文或我的备注",
                                        label="AI 搜索证据" if ai else "搜索证据",
@@ -146,13 +145,13 @@ def _evidence_workspace(st, task, key, current, evidence, papers, label, saved, 
     toolbar.caption(f"已选择 {len(selected)} 条证据 · {len({evidence[i].paper_id for i in selected})} 篇论文")
     clear_col.button("清空", key=f"{key}:clear", disabled=not selected, on_click=clear)
     scores = {i: reading.rank(papers[evidence[i].paper_id].title + " " + evidence[i].text
-                              + " " + notes.get((task.task_id, i), ""), terms)
+                              + " " + notes.get((task.task_id, i), "") + " " + linked_notes.get(i, ""), terms)
               for i in current} if query else {}
     results = [i for i in current if not query or scores[i]]
     if query:
         results.sort(key=lambda i: -scores[i])
     show_selected = st.toggle("只看已选证据", key=f"{key}:only-selected")
-    visible = [i for i in current if i in selected] if show_selected else results
+    visible = [i for i in results if i in selected] if show_selected else results
     if not visible:
         st.caption("暂无匹配证据，可修改搜索条件或返回文献库添加摘录。")
     with st.container(height=280, border=True) if visible else st.container():
@@ -167,6 +166,12 @@ def _evidence_workspace(st, task, key, current, evidence, papers, label, saved, 
             st.text(evidence[ref].text)
             notes_ui.editor(task.task_id, ref, notes, surface="writing")
             st.divider()
+    if query and not show_selected:
+        hits = [(papers[mark.paper_id], mark) for mark in standalone
+                if reading.rank(" ".join((papers[mark.paper_id].title, mark.text, mark.note)), terms)]
+        if hits:
+            st.caption("阅读批注不是写作证据。需要引用时，再打开批注并加入证据库。")
+            annotation_search_results(task, hits, surface="writing")
     ids = tuple(i for i in current if i in selected)
     if active := st.session_state.get(key + ":active-draft"):
         st.session_state[f"{key}:conversation-evidence:{active}"] = list(ids)
@@ -282,23 +287,43 @@ def _paragraph_workspace(st, task, key, label, evidence, papers, saved, *, ai):
         active = task.drafts[-1].draft_id if task.drafts else None
         st.session_state[key + ":active-draft"] = active
 
+    choice_key = key + ":draft-choice"
+    labels = {ref: f"{number}. {' '.join(draft.claim.split())[:65]}"
+              for number, (ref, draft) in enumerate(options.items(), 1)}
+
     def open_saved():
-        ref = st.session_state[key + ":draft-choice"]
-        if ref:
-            st.session_state[key + ":active-draft"] = ref
-            selected = set(st.session_state.get(f"{key}:conversation-evidence:{ref}", options[ref].evidence_ids))
-            st.session_state[key + ":selected"] = list(selected)
-            original = st.session_state.get(f"{key}:original-intent:{ref}", "")
-            st.session_state[key + ":intent-memory"] = original
-            st.session_state[key + ":intent"] = original
-            for eid in evidence:
-                st.session_state[f"{key}:pick:{eid}"] = eid in selected
+        ref = st.session_state.get(choice_key)
+        if ref is None:
+            return
+        if ref not in options:
+            # An older open tab can submit the display label instead of the ID.
+            # Recover only if it unambiguously matches a currently saved paragraph.
+            matches = [draft_id for draft_id, draft in options.items()
+                       if ref in (labels[draft_id], draft.claim[:65])]
+            if len(matches) != 1:
+                current = st.session_state.get(key + ":active-draft")
+                st.session_state[choice_key] = current if current in options else None
+                return
+            ref = matches[0]
+            st.session_state[choice_key] = ref
+        draft = options[ref]
+        st.session_state[key + ":active-draft"] = ref
+        refs = st.session_state.get(f"{key}:conversation-evidence:{ref}", draft.evidence_ids)
+        selected = list(dict.fromkeys(eid for eid in refs if eid in evidence))
+        st.session_state[key + ":selected"] = selected
+        original = st.session_state.get(f"{key}:original-intent:{ref}", "")
+        st.session_state[key + ":intent-memory"] = original
+        st.session_state[key + ":intent"] = original
+        for eid in evidence:
+            st.session_state[f"{key}:pick:{eid}"] = eid in selected
 
     if options:
+        if st.session_state.get(choice_key) is not None and st.session_state[choice_key] not in options:
+            st.session_state[choice_key] = active if active in options else None
         choices = [None, *options]
         st.selectbox("切换段落", choices, index=choices.index(active) if active in choices else 0,
-                     format_func=lambda ref: options[ref].claim[:65] if ref else "选择历史草稿",
-                     key=key + ":draft-choice", on_change=open_saved)
+                     format_func=lambda ref: labels.get(ref, "选择历史草稿" if ref is None else str(ref)),
+                     key=choice_key, on_change=open_saved)
     selected_refs = _selected_evidence(st, key, evidence, papers)
     if active not in options:
         st.info("填写写作意图并选择证据，生成的段落将在这里显示。"
