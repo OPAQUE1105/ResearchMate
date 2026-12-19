@@ -165,6 +165,8 @@ def test_writing_dialogue_retains_evidence_and_new_chat_clears(setup_live):
     assert "Other text" in post.call_args.kwargs["json"]["messages"][0]["content"]
     assert "Test result." in post.call_args.kwargs["json"]["messages"][0]["content"]
     assert any(t.value == "Revised English." for t in app.text_area)
+    assert next(t.value for t in app.text_area if t.label == "修改要求") == ""
+    assert next(w for w in app.selectbox if w.label == "历史草稿").value == initial.draft_id
     assert not any(panel.label.startswith("已选但未引用") for panel in app.expander)
     _click(app, "新建对话")
     assert app.text_area(key=f"writing:{task.task_id}:intent").value == ""

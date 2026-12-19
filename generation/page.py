@@ -2,6 +2,7 @@
 import json
 from dataclasses import asdict, replace
 from functools import partial
+from hashlib import sha256
 
 from core import database as db, rehearsal, rehearsal_ui
 from core.navigation import navigate, review_button
@@ -91,10 +92,9 @@ def _reset_paragraph(st, key):
                    ":sync-refs", ":source", ":notice"):
         st.session_state.pop(key + suffix, None)
     for entry in list(st.session_state):
-        if isinstance(entry, str) and entry.startswith(key + ":manual:"):
+        if isinstance(entry, str) and entry.startswith((key + ":manual:", key + ":draft-choice:")):
             st.session_state.pop(entry, None)
     st.session_state[key + ":active-draft"] = None
-    st.session_state[key + ":draft-choice"] = _NEW_PARAGRAPH
 
 
 def _writing_intent(st, key, *, editing):
@@ -201,7 +201,6 @@ def _generate_workspace(st, task, key, ids, intent, saved):
             with st.spinner("正在根据论文撰写…"):
                 updated = live_ui.submit_writing(task, ids, intent.strip(),
                     partial(_save_generated, writing_context=(intent.strip(), [])))
-            st.session_state.pop(key + ":draft-choice", None)
             result = updated.drafts[-1]
             st.session_state[key + ":active-draft"] = result.draft_id
             st.session_state[key + ":sync-refs"] = result.evidence_ids
@@ -228,7 +227,6 @@ def _manual_workspace(st, task, key, ids, saved):
                  key=key + ":save-manual"):
         try:
             updated = live_ui.manual(task, text, ids)
-            st.session_state.pop(key + ":draft-choice", None)
             st.session_state[key + ":active-draft"] = updated.drafts[-1].draft_id
             st.session_state[buffer + ":clear"] = True
             saved("已保存待审核段落。")
@@ -275,9 +273,12 @@ def _writing_source(st, task, key, ref):
 def _history_picker(st, task, key, evidence):
     active = st.session_state.get(key + ":active-draft")
     options = {d.draft_id: d for d in task.drafts}
-    choice_key = key + ":draft-choice"
     labels = {ref: f"{number}. {' '.join(draft.claim.split())[:65]}"
               for number, (ref, draft) in enumerate(options.items(), 1)}
+    catalog = sha256(repr(tuple(labels.items())).encode()).hexdigest()[:16]
+    # Recreate the browser widget when its formatted options change, while
+    # restoring the selected draft by ID rather than by the old display label.
+    choice_key = f"{key}:draft-choice:{catalog}"
 
     def open_saved():
         ref = st.session_state.get(choice_key)
@@ -334,12 +335,14 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
     editor_key = f"{key}:{draft.draft_id}:{draft.version}"
     with st.container(border=True):
         st.caption(f"{status} · v{draft.version}")
+        revision_controls = st.container() if ai else None
         text = st.text_area("中文", value=draft.claim, height=190, key=editor_key)
         english = st.text_area("English", value=draft.english, height=190, key=editor_key + ":en",
                                placeholder=("这份草稿尚无英文，可手动填写或补生成英文。"
                                             if ai else "在这里填写英文；也可切换到 AI 写补生成。"))
-        if ai:
-            _revise_paragraph(st, task, key, draft, text, english, selected_refs, saved)
+        if revision_controls is not None:
+            with revision_controls:
+                _revise_paragraph(st, task, key, draft, text, english, selected_refs, saved)
         if stale:
             st.warning("部分原文来源版本已变化，请重新选择证据。")
         changed = ((text.strip(), english.strip()) != (draft.claim, draft.english)
@@ -397,13 +400,15 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
 def _revise_paragraph(st, task, key, draft, text, english, selected_refs, saved):
     history_key = f"{key}:conversation:{draft.draft_id}"
     history = _previous_requests(st, task.task_id, key, draft.draft_id)
-    request_key = f"{key}:revision-request:{draft.draft_id}"
-    if st.session_state.pop(request_key + ":clear", False):
-        st.session_state.pop(request_key, None)
-    with st.form(request_key + ":form", border=False):
+    request_key = f"{key}:revision-request:{draft.draft_id}:{draft.version}"
+    # A fresh widget identity clears the browser-side form after a successful
+    # revision. Keep the identity on failure so the typed request is retained.
+    with st.form(request_key + ":form", border=False, enter_to_submit=False):
         prompt = st.text_area("修改要求", key=request_key, max_chars=2000, height=90,
                               placeholder="例如：缩短到 200 字，突出方法差异")
-        submitted = st.form_submit_button("发送修改要求", disabled=not selected_refs)
+        submitted = st.form_submit_button("发送修改要求", type="primary", disabled=not selected_refs)
+    if not selected_refs:
+        st.caption("先加入一条有效引用，再发送修改要求。")
     st.caption("仅点击发送才向 AI 提交当前草稿、修改要求和相关证据，不发送整篇论文。")
     if history:
         with st.expander("之前的修改要求"):
@@ -430,8 +435,7 @@ def _revise_paragraph(st, task, key, draft, text, english, selected_refs, saved)
             st.session_state[history_key] = [*history, prompt]
             revised = next(d for d in updated.drafts if d.draft_id == draft.draft_id)
             st.session_state[key + ":sync-refs"] = revised.evidence_ids
-            st.session_state[request_key + ":clear"] = True
-            saved("草稿已更新。")
+            saved(f"已更新同一段草稿（v{revised.version}）。")
         except (ValueError, RuntimeError, PermissionError, KeyError, OSError) as error:
             st.warning(f"这次修改没有保存。原段落和你的修改要求已保留，未自动重发。{error}")
 
