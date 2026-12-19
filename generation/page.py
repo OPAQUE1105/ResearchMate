@@ -3,9 +3,11 @@ import json
 from dataclasses import asdict, replace
 
 from core import database as db, rehearsal
+from core.navigation import navigate, review_button
 from core.models import Task
+from literature import reading, reading_ui
 from literature.evidence import distinct_evidence, resolve_evidence
-from generation import live_ui
+from generation import live_ui, live
 from generation.prompts import build_request
 from generation.qwen_client import generate
 from generation.summary import parse_summary
@@ -29,7 +31,7 @@ def save_changes(task: Task, edits: dict[str, str]) -> Task:
     return replace(task, drafts=drafts, approvals=approvals)
 
 
-def _save_generated(task, request):
+def _save_generated(task, request, *, revision_of=None):
     for ref in request.evidence_ids:
         resolve_evidence(task, ref)
     result = generate(request)
@@ -43,7 +45,20 @@ def _save_generated(task, request):
             st.session_state[f"writing:{task.task_id}:usage_error"] = True
     drafts = ([parse_summary(task, request, result)] if request.kind == "summary"
               else parse_synthesis(task, request, result))
-    # save_task 在单一事务中检查 revision，失效时整批拒绝。
+    if request.writing_intent:
+        # User-directed writing is a single editable paragraph with the union of cited evidence.
+        refs = tuple(dict.fromkeys(ref for draft in drafts for ref in draft.evidence_ids))
+        paragraph = replace(drafts[0], claim=" ".join(d.claim for d in drafts),
+                            english=" ".join(d.english for d in drafts), evidence_ids=refs)
+        if revision_of is not None:
+            current = next((d for d in task.drafts if d.draft_id == revision_of.draft_id), None)
+            if current != revision_of:
+                raise RuntimeError("草稿已在其他窗口修改，请重新打开。")
+            paragraph = replace(paragraph, draft_id=current.draft_id, version=current.version + 1)
+            return db.save_task(replace(task,
+                drafts=[paragraph if d.draft_id == current.draft_id else d for d in task.drafts],
+                approvals=[a for a in task.approvals if a.draft_id not in (None, current.draft_id)]))
+        drafts = [paragraph]
     return db.save_task(replace(task, drafts=[*task.drafts, *drafts]))
 
 
@@ -59,18 +74,231 @@ def _manual_suggestion(task, ids):
     return rehearsal.suggested_claim(task, ids)
 
 
+def _intent_workspace(st, task, key, current, evidence, papers, label, saved):
+    header, new_chat = st.columns([2, 1])
+    header.subheader("写作意图")
+
+    def reset_conversation():
+        for suffix in (":intent", ":intent-memory", ":search", ":search:q", ":selected", ":only-selected", ":draft-choice"):
+            st.session_state.pop(key + suffix, None)
+        for ref in current:
+            st.session_state.pop(f"{key}:pick:{ref}", None)
+        for entry in list(st.session_state):
+            if isinstance(entry, str) and entry.startswith(key + ":manual:"):
+                st.session_state.pop(entry, None)
+        st.session_state[key + ":active-draft"] = None
+
+    new_chat.button("新建对话", icon=":material/add:", width="stretch", on_click=reset_conversation)
+    intent_key = key + ":intent"
+    memory_key = key + ":intent-memory"
+    if intent_key not in st.session_state:
+        st.session_state[intent_key] = st.session_state.get(memory_key, "")
+    intent = st.text_area("这次想写什么？", key=intent_key, height=125, max_chars=4000,
+                          on_change=lambda: st.session_state.update({memory_key: st.session_state[intent_key]}),
+                          placeholder="例如：写一段约 300 字的相关工作，比较强化学习和多智能体方法在代码生成中的优势与局限。")
+    if not current:
+        live_ui.discard_preview(task)
+        if not task.papers and st.button("载入三篇演示论文（仅本地）"):
+            live_ui.import_sources(task)
+            saved("演示证据已载入，尚未发送。")
+        st.info("请先保存论文原文作为写作证据。")
+        st.button("整理文献", type="primary", on_click=navigate, args=("文献库",))
+        return
+
+    st.subheader("选择证据")
+    st.button("使用写作意图作为搜索词", icon=":material/auto_awesome:", disabled=not intent.strip(),
+              on_click=lambda: st.session_state.update({key + ":search:q": intent.strip()[:500]}))
+    query, terms = reading_ui.search_box(task, key + ":search",
+                                       placeholder="搜索主题、方法或研究问题",
+                                       label="AI 搜索证据", initial=intent.strip()[:500])
+    selection_key = key + ":selected"
+    selected = set(st.session_state.get(selection_key, [])) & set(current)
+
+    def toggle(ref):
+        chosen = set(st.session_state.get(selection_key, []))
+        if st.session_state[f"{key}:pick:{ref}"]:
+            chosen.add(ref)
+        else:
+            chosen.discard(ref)
+        st.session_state[selection_key] = list(chosen)
+
+    def clear():
+        st.session_state[selection_key] = []
+        for ref in current:
+            st.session_state[f"{key}:pick:{ref}"] = False
+
+    toolbar, clear_col = st.columns([3, 1])
+    toolbar.caption(f"已选择 {len(selected)} 条证据 · {len({evidence[i].paper_id for i in selected})} 篇论文")
+    clear_col.button("清空", key=f"{key}:clear", disabled=not selected, on_click=clear)
+    scores = {i: reading.rank(papers[evidence[i].paper_id].title + " " + evidence[i].text, terms)
+              for i in current} if query else {}
+    results = [i for i in current if not query or scores[i]]
+    if query:
+        results.sort(key=lambda i: -scores[i])
+    show_selected = st.toggle("只看已选证据", key=f"{key}:only-selected")
+    visible = [i for i in current if i in selected] if show_selected else results
+    if not visible:
+        st.caption("暂无匹配证据，可修改搜索条件或返回文献库添加摘录。")
+    with st.container(height=280, border=True) if visible else st.container():
+        for ref in visible:
+            widget = f"{key}:pick:{ref}"
+            if widget not in st.session_state:
+                st.session_state[widget] = ref in selected
+            st.checkbox(label(ref), key=widget, on_change=toggle, args=(ref,))
+            st.text(evidence[ref].text)
+            st.divider()
+    ids = tuple(i for i in current if i in selected)
+    if active := st.session_state.get(key + ":active-draft"):
+        st.session_state[f"{key}:conversation-evidence:{active}"] = list(ids)
+    if ids:
+        chosen_papers = [papers[pid] for pid in dict.fromkeys(evidence[i].paper_id for i in ids)]
+        st.caption(f"AI 将结合 {sum(bool(p.pdf_path) for p in chosen_papers)} 篇论文的全文理解写作意图。")
+        with st.expander(f"已选材料（{len(ids)} 条）"):
+            for ref in ids:
+                st.caption(label(ref))
+                st.text(evidence[ref].text)
+    # Search authorization updates the task revision. Load current snapshot before saving.
+    task = db.load_task(task.task_id)
+    try:
+        live_ui.discard_preview(task)
+        st.caption(f"点击生成即向 {live.provider_label()} 发送写作意图、勾选证据及对应论文全文文本。")
+        if st.button("生成草稿", type="primary", width="stretch",
+                     disabled=not (intent.strip() and ids), key=key + ":generate"):
+            with st.spinner("正在根据论文撰写…"):
+                active = st.session_state.get(key + ":active-draft")
+                draft = next((d for d in task.drafts if d.draft_id == active), None)
+                history = st.session_state.get(f"{key}:conversation:{active}", [])
+                instruction = intent.strip()
+                if draft:
+                    instruction += (f"\n当前中文草稿：{draft.claim}\n当前英文草稿：{draft.english}"
+                                    f"\n此前修改要求：{json.dumps(history, ensure_ascii=False)}")
+                updated = live_ui.submit_writing(task, ids, instruction, _save_generated, draft=draft)
+            st.session_state.pop(key + ":draft-choice", None)
+            st.session_state[key + ":active-draft"] = draft.draft_id if draft else updated.drafts[-1].draft_id
+            active = st.session_state[key + ":active-draft"]
+            st.session_state[f"{key}:original-intent:{active}"] = intent.strip()
+            saved("草稿已生成。")
+    except (ValueError, RuntimeError, PermissionError) as exc:
+        st.warning(str(exc))
+    if ids:
+        with st.expander("手动撰写", expanded=False):
+            buffer = f"{key}:manual:{ids}"
+            widget = buffer + ":input"
+            if st.session_state.pop(buffer + ":clear", False):
+                st.session_state[buffer] = ""
+                st.session_state.pop(widget, None)
+            if widget not in st.session_state:
+                st.session_state[widget] = st.session_state.get(buffer, "")
+            text = st.text_area("综述观点", key=widget,
+                                on_change=lambda: st.session_state.update({buffer: st.session_state[widget]}))
+            if st.button("保存为待审核观点", disabled=not text.strip()):
+                updated = live_ui.manual(task, text, ids)
+                st.session_state.pop(key + ":draft-choice", None)
+                st.session_state[key + ":active-draft"] = updated.drafts[-1].draft_id
+                st.session_state[buffer + ":clear"] = True
+                saved("已保存待审核观点。")
+
+
+
+def _paragraph_workspace(st, task, key, label, evidence, papers, saved):
+    st.subheader("写作草稿")
+    active = st.session_state.get(key + ":active-draft")
+    options = {d.draft_id: d for d in task.drafts}
+    if key + ":active-draft" not in st.session_state:
+        active = task.drafts[-1].draft_id if task.drafts else None
+        st.session_state[key + ":active-draft"] = active
+
+    def open_saved():
+        ref = st.session_state[key + ":draft-choice"]
+        if ref:
+            st.session_state[key + ":active-draft"] = ref
+            selected = set(st.session_state.get(f"{key}:conversation-evidence:{ref}", options[ref].evidence_ids))
+            st.session_state[key + ":selected"] = list(selected)
+            original = st.session_state.get(f"{key}:original-intent:{ref}", "")
+            st.session_state[key + ":intent-memory"] = original
+            st.session_state[key + ":intent"] = original
+            for eid in evidence:
+                st.session_state[f"{key}:pick:{eid}"] = eid in selected
+
+    if options:
+        choices = [None, *options]
+        st.selectbox("历史草稿", choices, index=choices.index(active) if active in choices else 0,
+                     format_func=lambda ref: options[ref].claim[:65] if ref else "选择历史草稿",
+                     key=key + ":draft-choice", on_change=open_saved)
+    if active not in options:
+        st.info("填写写作意图并选择证据，生成的段落将在这里显示。")
+        return
+    draft = options[active]
+    stale = any(ref not in evidence or evidence[ref].paper_version != papers[evidence[ref].paper_id].version
+                for ref in draft.evidence_ids)
+    with st.container(border=True):
+        text = st.text_area("中文", value=draft.claim, height=190,
+                           key=f"{key}:{draft.draft_id}:{draft.version}", disabled=stale)
+        english = st.text_area("English", value=draft.english, height=190,
+                               key=f"{key}:{draft.draft_id}:{draft.version}:en", disabled=stale)
+        with st.expander(f"参考证据（{len(draft.evidence_ids)} 条）"):
+            for ref in draft.evidence_ids:
+                st.caption(label(ref))
+                st.text(evidence[ref].text)
+        changed = (text.strip(), english.strip()) != (draft.claim, draft.english)
+        actions, review_col = st.columns(2)
+        if actions.button("保存修改", disabled=not changed or stale):
+            try:
+                if not text.strip() or (draft.english and not english.strip()):
+                    raise ValueError("请输入完整段落。")
+                replacement = replace(draft, claim=text.strip(), english=english.strip(),
+                                      version=draft.version + 1, status="pending")
+                db.save_task(replace(task, drafts=[replacement if d.draft_id == draft.draft_id else d for d in task.drafts],
+                                     approvals=[a for a in task.approvals if a.draft_id not in (None, draft.draft_id)]))
+                saved("修改已保存。")
+            except (ValueError, RuntimeError) as error:
+                st.error(str(error))
+        with review_col:
+            review_button(disabled=changed or stale, primary=False)
+    if stale:
+        st.warning("部分原文来源版本已变化，请重新选择证据。")
+        return
+    st.subheader("继续对话调整")
+    history_key = f"{key}:conversation:{draft.draft_id}"
+    history = st.session_state.get(history_key, [])
+    for message in history:
+        with st.chat_message("user"):
+            st.write(message)
+        with st.chat_message("assistant"):
+            st.caption("已更新上方草稿")
+    st.caption(f"发送修改要求时，{live.provider_label()} 将结合当前正文、相关论文全文和证据继续调整。")
+    prompt = st.chat_input("例如：缩短到 200 字，突出方法差异", key=f"{key}:chat:{draft.draft_id}", max_chars=2000)
+    if prompt:
+        selected = set(st.session_state.get(key + ":selected", []))
+        refs = tuple(ref for ref in evidence if ref in selected and evidence[ref].paper_version == papers[evidence[ref].paper_id].version)
+        original_intent = st.session_state.get(key + ":intent-memory", "")
+        instruction = ("延续以下写作任务，根据最新修改要求重写当前完整段落，只输出修改后的段落。"
+                       f"原写作意图：{original_intent}；此前修改要求：{json.dumps(history, ensure_ascii=False)}；"
+                       f"当前中文草稿：{text}；当前英文草稿：{english}；最新修改要求：{prompt}")
+        try:
+            if not refs:
+                raise ValueError("请在左侧选择至少一条证据。")
+            with st.spinner("正在调整草稿…"):
+                updated = live_ui.submit_writing(task, refs, instruction, _save_generated, draft=draft)
+            st.session_state[history_key] = [*history, prompt]
+            saved("草稿已更新。")
+        except (ValueError, RuntimeError, PermissionError) as error:
+            st.warning(str(error))
+
+
+
 def render(task_id: str) -> None:
     import streamlit as st
 
     task = db.load_task(task_id)
     key = f"writing:{task_id}"
-    st.header("AI 写作")
+    st.title("AI 写作")
     st.caption(f"{task.name}　·　{len(task.evidence)} 条证据　·　{len(task.drafts)} 条草稿")
     real = task.mode == "live"
     if real:
-        st.caption("真实任务 · 北京地域。仅在点击发送后调用 Qwen，预览和手写不会外发。")
+        st.caption(f"{live.provider_label()} · 根据写作意图和选定原文辅助撰写。")
         if st.session_state.pop(key + ":usage_error", False):
-            st.warning("本次用量记录写入失败，请查阅百炼控制台。")
+            st.warning("本次用量记录写入失败，请查阅模型服务控制台。")
         live_ui.show_metrics(task)
     else:
         st.caption("本地模拟，仅按已收录的原文匹配预写内容。其他摘录可手写观点，不会发送给模型。")
@@ -82,25 +310,27 @@ def render(task_id: str) -> None:
     current = [e.evidence_id for e in distinct_evidence(task.evidence)
                if papers[e.paper_id].version == e.paper_version]
 
+    numbers = {ref: n for n, ref in enumerate(evidence, 1)}
+
     def label(i):
         e = evidence[i]
         location = f"第 {e.page} 页" if e.page else "摘要"
-        return f"{papers[e.paper_id].title} · {location} · {i[:8]}"
+        return f"{location} · {papers[e.paper_id].title} · 摘录 {numbers[i]}"
 
     def saved(message):
         st.session_state[key + ":notice"] = message
         st.rerun()
 
-    left, right = st.columns([2, 3], gap="large")
-    with left:
-        st.subheader("选择证据")
-        if not current:
-            if real:
-                live_ui.discard_preview(task)
-            if real and not task.papers and st.button("载入三篇演示论文（仅本地）"):
-                live_ui.import_sources(task)
-                saved("演示证据已载入，尚未发送。")
-            st.info("请先到「文献与证据」保存当前版本的原文，或在「任务管理」载入演示论文。")
+    if real and key + ":active-draft" not in st.session_state and task.drafts:
+        st.session_state[key + ":active-draft"] = task.drafts[-1].draft_id
+        st.session_state[key + ":selected"] = list(task.drafts[-1].evidence_ids)
+    left, right = st.columns([1, 1.15], gap="medium")
+    with left, st.container(border=True):
+        if real:
+            _intent_workspace(st, task, key, current, evidence, papers, label, saved)
+        elif not current:
+            st.info("请先从论文中保存一段原文作为证据。")
+            st.button("整理文献", type="primary", on_click=navigate, args=("文献库",))
         else:
             multiple = len({evidence[i].paper_id for i in current}) > 1
             kind = st.radio("写作类型", ["跨篇综述", "单篇摘要"], index=0 if multiple else 1,
@@ -116,20 +346,12 @@ def render(task_id: str) -> None:
                     st.text(evidence[i].text)
             try:
                 operation = "summary" if kind == "单篇摘要" else "synthesis"
-                if real:
-                    live_ui.controls(task, operation, ids, _save_generated)
-                else:
-                    preview = st.session_state.get(key + ":preview")
-                    if not preview or preview[:3] != (task.revision, operation, ids):
-                        request = build_request(task, operation, ids, model="mock", endpoint="local://mock")
-                        st.session_state[key + ":preview"] = (task.revision, operation, ids, request)
-                    else:
-                        request = preview[3]
-                    with st.expander("完整请求预览"):
-                        st.json(asdict(request))
-                    if st.button("模拟生成", type="primary", key=f"{key}:generate:{task.revision}"):
-                        updated = _save_generated(task, request)
-                        saved(f"已保存 {len(updated.drafts) - len(task.drafts)} 条模拟草稿。")
+                request = build_request(task, operation, ids, model="mock", endpoint="local://mock")
+                with st.expander("完整请求预览"):
+                    st.json(asdict(request))
+                if st.button("模拟生成", type="primary", key=f"{key}:generate:{task.revision}"):
+                    updated = _save_generated(task, request)
+                    saved(f"已保存 {len(updated.drafts) - len(task.drafts)} 条模拟草稿。")
             except (ValueError, RuntimeError, PermissionError) as exc:
                 st.warning(str(exc))
 
@@ -152,30 +374,31 @@ def render(task_id: str) -> None:
                     text = st.text_area("综述观点", key=widget, on_change=remember)
                     if st.button("保存为待审核观点", key=f"{key}:add:{task.revision}"):
                         if text.strip():
-                            if real:
-                                live_ui.manual(task, text, ids)
-                            else:
-                                rehearsal.add_claim(task, text, ids)
+                            rehearsal.add_claim(task, text, ids)
                             st.session_state[buffer + ":clear"] = True
                             saved("已保存待审核观点。")
                         else:
                             st.warning("请先填写综述观点。")
 
     with right:
-        st.subheader("已保存草稿")
+        if real:
+            task = db.load_task(task_id)
+            _paragraph_workspace(st, task, key, label, evidence, papers, saved)
+            return
+        st.subheader("写作草稿")
         if not task.drafts:
-            st.caption("生成或手写后会自动保存到当前任务。")
+            st.info("输入写作意图并选择相关证据，生成的段落将在这里显示。")
             return
         if real:
-            st.caption("已从本地数据库读取。请对照原文核实每条观点，可进入审核与导出页面逐条审批。")
+            st.caption("修改正文后需重新审核。保存后可对照原文逐条核实。")
         else:
             st.caption("离线审核仅导出综述。修改正文后需重新审核。")
         labels = {"pending": "待审核", "approved": "已批准", "rejected": "已拒绝"}
         edits = {}
         for n, draft in enumerate(task.drafts, 1):
             with st.container(border=True):
-                title = "摘要" if draft.kind == "summary" else "综述"
-                source = {"mock": "模拟", "manual": "手写", "live": "Qwen 真实生成"}[draft.origin]
+                title = "摘要" if draft.kind == "summary" else "段落"
+                source = {"mock": "模拟", "manual": "手写", "live": "模型真实生成"}[draft.origin]
                 st.caption(f"{title} {n}　·　{source}　·　{labels[draft.status]}　·　v{draft.version}")
                 stale = any(evidence[i].paper_version != papers[evidence[i].paper_id].version
                             for i in draft.evidence_ids)
@@ -183,10 +406,9 @@ def render(task_id: str) -> None:
                     st.warning("此观点引用了旧版本，请重新取证。")
                 edits[draft.draft_id] = st.text_area(
                     f"观点 {n}", value=draft.claim, disabled=stale,
-                    key=f"{key}:{draft.draft_id}:{draft.version}")
+                    height=145, key=f"{key}:{draft.draft_id}:{draft.version}")
                 for i in draft.evidence_ids:
                     with st.expander(label(i)):
-                        st.caption(i)
                         st.text(evidence[i].text)
         dirty = any(edits[d.draft_id].strip() != d.claim for d in task.drafts)
         if st.button("保存修改", disabled=not dirty, key=f"{key}:edit:{task.revision}"):
@@ -197,5 +419,6 @@ def render(task_id: str) -> None:
                 st.error(str(exc))
         if dirty:
             st.caption("请先保存修改，再下载或切换任务。")
+        review_button(disabled=dirty, primary=not dirty)
         st.download_button("下载草稿与证据（JSON）", json.dumps(asdict(task), ensure_ascii=False, indent=2),
                            file_name=f"{task_id[:8]}-{task.mode}.json", mime="application/json", disabled=dirty)

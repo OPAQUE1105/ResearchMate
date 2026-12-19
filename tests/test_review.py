@@ -88,9 +88,102 @@ def test_review_page(local_store):
     draft = approval.create_manual_draft(task, "待审核观点", ("e",))
     db.save_task(replace(task, drafts=[draft]))
     app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
-    app.sidebar.radio[0].set_value("审核与导出").run()
+    app.button(key="workspace-nav:review").click().run()
     assert not app.exception
     next(b for b in app.button if b.label == "批准当前版本").click().run()
+    app.get("segmented_control")[0].set_value("export").run()
     next(b for b in app.button if b.label == "批准当前综述并允许导出").click().run()
     assert not app.exception and not app.error
     assert any(b.label == "下载 Word" for b in app.get("download_button"))
+
+
+def test_review_full_pdf_and_unsaved_edits(local_store, monkeypatch):
+    import pymupdf
+    from streamlit.testing.v1 import AppTest
+    from core.config import ROOT
+    from core.models import Metadata
+    from literature.evidence import create_evidence
+    from literature.pdf_parser import import_pdf_bytes
+
+    task = create_task("原页审核", mode="live")
+    with pymupdf.open() as document:
+        document.new_page()
+        page = document.new_page()
+        page.insert_text((72, 72), "The evidence is on page two.")
+        paper = import_pdf_bytes(task, Metadata("Sample", "Smith"), document.tobytes())
+    task.papers.append(paper)
+    item = create_evidence(task, paper.paper_id, 2, "The evidence is on page two.")
+    task.evidence.append(item)
+    draft = approval.create_manual_draft(task, "原观点", (item.evidence_id,))
+    db.save_task(replace(task, drafts=[draft]))
+
+    from review import page as review_page
+
+    calls = []
+    monkeypatch.setattr(review_page, "pdf_viewer", lambda pdf, **options: calls.append((pdf, options)))
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+    app.button(key="workspace-nav:review").click().run()
+    assert not app.exception
+    pdf, options = calls[-1]
+    with pymupdf.open(stream=pdf, filetype="pdf") as document:
+        assert len(document) == 2
+    from html import unescape
+    import json, re
+    def target():
+        marker = next(block.value for block in app.html if "data-rm-pdf-target=" in block.value)
+        return json.loads(unescape(re.search(r'data-rm-pdf-target="([^"]+)"', marker)[1]))
+    first = target()
+    assert first["page"] == 2 and first["marks"]
+    assert all(0 <= x <= 1 for x in first["marks"][0])
+
+    layout = "".join(block.value for block in app.html)
+    assert "stSidebarCollapseButton" in layout
+    assert 'id="rm-hide-review"' in layout
+    next(button for button in app.button if button.label == "回到证据位置").click().run()
+    assert calls[-1][1]["key"] == options["key"]
+    assert target()["id"] != first["id"]
+    assert target()["page"] == 2
+
+    next(field for field in app.text_area if field.label == "观点正文").set_value("修订观点")
+    next(button for button in app.button if button.label == "批准当前版本").click().run()
+    assert any("未保存" in warning.value for warning in app.warning)
+    saved = db.load_task(task.task_id).drafts[0]
+    assert (saved.claim, saved.status) == ("原观点", "pending")
+
+
+def test_task_library_read_review_export(local_store):
+    import pymupdf
+    from streamlit.testing.v1 import AppTest
+    from core.config import ROOT
+    from literature.evidence import create_evidence
+    from literature.pdf_parser import Metadata, import_pdf_bytes
+
+    task = create_task("核对当前论文", mode="live")
+    for title in ("Alpha", "Beta"):
+        with pymupdf.open() as pdf:
+            pdf.new_page().insert_text((72, 72), title)
+            paper = import_pdf_bytes(task, Metadata(title, "Li"), pdf.tobytes())
+        task.papers.append(paper)
+        item = create_evidence(task, paper.paper_id, 1, title)
+        task.evidence.append(item)
+        task.drafts.append(approval.create_manual_draft(task, title, (item.evidence_id,)))
+    db.save_task(task)
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+
+    def click(label):
+        next(b for b in app.button if b.label == label).click().run()
+        assert not app.exception and not app.error
+
+    click("整理文献")
+    app.button(key=f"literature:{task.task_id}:read:{paper.paper_id}").click().run()
+    app.segmented_control[0].set_value("review").run()
+    assert app.text_area[0].value == "Beta"
+    click("批准当前版本")
+    app.segmented_control[0].set_value("export").run()
+    assert not app.get("download_button")
+    click("继续审核")
+    assert app.text_area[0].value == "Alpha"
+    click("批准当前版本")
+    app.segmented_control[0].set_value("export").run()
+    click("批准当前综述并允许导出")
+    assert app.get("download_button")[0].label == "下载 Word"

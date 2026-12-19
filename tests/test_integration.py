@@ -48,16 +48,16 @@ def test_task_navigation_and_offline_review(local_store):
     _click(app, "打开单篇合成样例")
     sample = app.session_state["current_task"]
     assert sample != empty
-    app.sidebar.radio[0].set_value("AI 写作").run()
+    app.button(key="workspace-nav:writing").click().run()
     _click(app, "保存为待审核观点")
-    app.sidebar.radio[0].set_value("审核与导出").run()
+    app.button(key="workspace-nav:review").click().run()
     _click(app, "批准此条")
     _click(app, "批准本次导出")
     assert app.get("download_button")
     assert len(db.load_task(sample).approvals) == 2
     app.sidebar.selectbox[0].select(empty).run()
     assert not app.get("download_button") and not app.text_area
-    app.sidebar.radio[0].set_value("任务管理").run()
+    app.button(key="workspace-nav:tasks").click().run()
     assert not db.load_task(empty).papers
     next(field for field in app.text_input if field.label == "任务名称").set_value("下一项课题")
     _click(app, "创建并打开")
@@ -66,8 +66,9 @@ def test_task_navigation_and_offline_review(local_store):
     assert not db.load_task(new_id).evidence
     app.sidebar.selectbox[0].select(sample).run()
     assert len(db.load_task(sample).approvals) == 2
-    app.checkbox[0].check().run()
-    _click(app, "删除任务")
+    assert len([b for b in app.button if b.label == "删除任务"]) == 3
+    app.checkbox(key=f"delete:{sample}").check().run()
+    app.button(key=f"remove:{sample}").click().run()
     assert sample not in dict(db.list_tasks())
     assert app.session_state["current_task"] == new_id
 
@@ -175,20 +176,20 @@ def test_uploaded_pdf_to_word_across_browser_sessions(local_store):
         data = pdf.tobytes()
     app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
     task_id = app.session_state["current_task"]
-    app.sidebar.radio[0].set_value("文献与证据").run()
+    app.button(key="workspace-nav:sources").click().run()
     app.file_uploader[0].set_value(("sample.pdf", data, "application/pdf")).run()
     _click(app, "导入 PDF")
     _click(app, "打开")
     app.number_input[0].set_value(2).run()
     app.text_area[0].set_value("A test sentence from page two.")
     _click(app, "保存证据")
-    app.sidebar.radio[0].set_value("AI 写作").run()
+    app.button(key="workspace-nav:writing").click().run()
     app.text_area[0].set_value("第二页包含一条测试句。")
     _click(app, "保存为待审核观点")
 
     reopened = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
     assert reopened.session_state["current_task"] == task_id
-    reopened.sidebar.radio[0].set_value("审核与导出").run()
+    reopened.button(key="workspace-nav:review").click().run()
     assert not reopened.get("download_button")
     assert reopened.text_area[0].value == "第二页包含一条测试句。"
     _click(reopened, "批准此条")

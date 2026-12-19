@@ -95,7 +95,7 @@ class GenerationTests(unittest.TestCase):
 
 def _open_writing():
     app = AppTest.from_file(ROOT / "app.py", default_timeout=20).run()
-    app.sidebar.radio[0].set_value("AI 写作").run()
+    app.button(key="workspace-nav:writing").click().run()
     assert not app.exception and not app.error
     return app
 
@@ -125,7 +125,7 @@ def test_generate_edit_reopen_review_and_isolate(local_store):
     app.main.radio[0].set_value("单篇摘要").run()
     _click(app, "模拟生成")
     assert db.load_task(task.task_id).drafts[-1].kind == "summary"
-    app.sidebar.radio[0].set_value("审核与导出").run()
+    app.button(key="workspace-nav:review").click().run()
     for draft in saved.drafts:
         next(b for b in app.button if b.label == "批准此条" and not b.disabled
              and "yes:" + task.task_id + ":" + draft.draft_id in b.key).click().run()
@@ -145,6 +145,8 @@ def test_generate_edit_reopen_review_and_isolate(local_store):
     reopened.sidebar.selectbox[0].select(empty.task_id).run()
     assert not reopened.text_area and not reopened.get("download_button")
     reopened.sidebar.selectbox[0].select(task.task_id).run()
+    assert reopened.session_state["workspace_page"] == "任务管理"
+    reopened.button(key="workspace-nav:writing").click().run()
     assert any(t.value == "修订观点" for t in reopened.text_area)
 
 

@@ -1,0 +1,39 @@
+<style>
+body:has(.st-key-rm-pdf-workspace) :is([data-testid=stSidebar],[data-testid=stMain]) {transition:none!important}
+.st-key-rm-reader-review > [data-testid=stElementContainer]:has([data-testid=stButtonGroup]) {position:sticky;top:-1.15rem;z-index:3;background:white;padding-top:.6rem}
+
+[data-testid=stMainBlockContainer]:has(.st-key-rm-pdf-workspace) {
+  padding:0;max-width:none;--rail:clamp(345px,27vw,440px);background:#e5ebec;
+}
+.st-key-rm-pdf-workspace,.st-key-rm-pdf-workspace [data-testid=stHorizontalBlock]:has(.st-key-rm-reader-document) {
+  gap:0;flex-wrap:nowrap;
+}
+.st-key-rm-pdf-workspace [data-testid=stColumn]:has(.st-key-rm-reader-document) {
+  flex:1 1 0;min-width:0;width:auto;padding:0 22px;
+}
+.st-key-rm-reader-document [data-testid=stElementContainer]:has([data-rm-pdf-target]) {display:none}
+.st-key-rm-reader-document {padding:0;min-height:100dvh}
+.st-key-rm-reader-document iframe {height:100dvh!important;display:block}
+.st-key-rm-pdf-workspace [data-testid=stColumn]:has(.st-key-rm-reader-review) {
+  width:var(--rail);flex:0 0 var(--rail);background:white;border-left:1px solid #c7d8d6;
+}
+[data-testid=stLayoutWrapper]:has(> .st-key-rm-reader-review) {
+  height:100dvh!important;max-height:100dvh;border:0;border-radius:0;overflow:auto;
+}
+.st-key-rm-reader-review {padding:1.15rem 1.5rem!important;gap:.8rem;height:100dvh!important;overflow-y:auto;overscroll-behavior:contain}
+.st-key-rm-reader-review [data-testid=stButtonGroup] button {padding-inline:.65rem}
+.st-key-rm-reader-review [data-testid=stButtonGroup] {margin-bottom:.5rem}
+.st-key-rm-reader-review [data-testid=stCode] code {font:1rem/1.5 Georgia,serif}
+#rm-hide-review {position:fixed;opacity:0;width:1px;height:1px}
+.rm-edge {position:fixed;top:50dvh;transform:translateY(-50%);right:calc(var(--rail) - 11px);z-index:10}
+#rm-hide-review:focus-visible + label {outline:2px solid #176d62}
+#rm-hide-review:checked + label {right:0}
+#rm-hide-review:checked + label::after {transform:rotate(135deg)}
+.st-key-rm-pdf-workspace:has(#rm-hide-review:checked) [data-testid=stColumn]:has(.st-key-rm-reader-review) {display:none}
+@media (max-width:850px){
+  [data-testid=stMainBlockContainer]:has(.st-key-rm-pdf-workspace){--rail:min(350px,85vw)}
+  .st-key-rm-pdf-workspace [data-testid=stColumn]:has(.st-key-rm-reader-review) {position:fixed;inset:0 0 0 auto;min-width:0;z-index:8;box-shadow:-4px 0 15px #233e4120}
+}
+</style>
+<input id="rm-hide-review" type="checkbox" aria-label="收起右侧面板">
+<label class="rm-edge" for="rm-hide-review" title="切换摘录与审核面板"></label>
