@@ -1,36 +1,67 @@
-# D ｜外发授权、人工审核、Word 导出和录屏
+# D｜外发授权、人工审核与最终导出
 
-**你负责控制哪些内容可以发给模型、哪些观点可以进入最终文档，并录制全组备用演示视频。**
+## 交接
 
-- [ ] **交给 C 授权组件和校验接口。** 展示 C 提供的模型、指令和待发送片段，支持允许、拒绝和发送前撤销。后端确保一次许可只用于当前请求，内容或模型改变后须重新授权。
-- [ ] **交付审核页面。** 使用 B 提供的来源和 C 提供的证据 ID，让用户从观点回查原文、编辑并逐条审核。正文或关联证据变化后，相关批准失效。拒绝外发后仍能手动写作。
-- [ ] **交付 Word 导出功能和样稿。** 只允许导出当前已批准版本。用 python-docx 生成中文正文、文内引用和 APA 第七版参考文献，实际用 Word 打开检查排版与可编辑性。
-- [ ] **交给 A 测试记录、展示页和备用视频。** 与 C 测试拒绝、重复发送和修改后导出。用整合版录制从导入论文到打开 Word 的完整短视频，确认能离线播放，画面中没有密钥。
+分支 `feature/review`，基于 A、B、C 已合并的 main。启动方式 `python -m streamlit run app.py`，真实任务直接进入「审核与导出」，模拟任务关闭侧边栏「使用离线审核与导出」即可使用正式审核页。保留 A 的原彩排入口。
 
-**验收**　拒绝后模型调用为 0 次，同一授权重复提交最多发送 1 次。修改已批准观点后系统阻止导出，重新批准后能打开更新的 Word 文档。
+### C 的授权接口
 
-**上台讲 3 分钟**　演示证据回查、修改后拦截、重新批准和导出。用最后 1 分钟讲一个 AI 辅助开发的纠错案例及剩余问题。
+```python
+from review import consent
+from generation import live
 
-## 本模块接口
+consent.preview_request(request)  # pending: 展示 live.payload(request)
+consent.decide_consent(request, allow=True)  # allowed
+result = live.send(request)  # 内部原子消费，成功后至多发一次
+# 拒绝路径：preview_request(new_request) 后 decide_consent(new_request, allow=False)
+# 撤销路径：preview_request(new_request) 后 revoke_consent(task_id, request_id)
+# denied / revoked / consumed 请求不能再次发送，重新预览须新 request_id
+```
 
-页面入口为 `render(task_id: str) -> None`。请使用 [共享模型](../core/models.py)，按 [接口约定](README.md) 实现以下函数。
+原 `generation.consent` 兼容导入路径已转发至正式接口。请求绑定任务、完整 prompt、模型、地址、参数、证据来源及版本。SQLite 写事务完成检查与消费，消费提交后才允许 HTTP 调用。请求失败不自动重试。拒绝后可以在写作页或审核页手工创建观点。
 
-- [review/consent.py](../review/consent.py)　`preview_request`、`decide_consent`、`revoke_consent`、`consume_consent`
-- [review/approval.py](../review/approval.py)　`create_manual_draft`、`edit_draft`、`review_draft`、`invalidate_stale`、`approve_export`、`can_export`
-- [review/citation.py](../review/citation.py)　`format_citation`、`format_reference`
-- [review/exporter.py](../review/exporter.py)　`export_docx`
+## 设计与验收
 
-## 开发与交接
+逐条审批记录绑定正文、草稿版本、证据及文献快照。最终批准还绑定任务名称及纳入正文的逐条批准顺序。修改正文或来源使审批失效，最终导出前再次检查；生成临时 Word 后在 SQLite 写锁内读取最新任务并确认快照，再原子替换目标文件。逐条审核可以定位论文、页码、原文及下载对应 PDF。导出仅纳入未拒绝的综述观点，生成中文正文、APA 文内引用与参考文献。
 
-- 模块 [review](../review/)，入口 `page.py`，分支建议 `feature/review`
-- 测试 [test_review.py](../tests/test_review.py) · [接口约定](README.md) · [全组分工](../README.md)
+| 场景 | 实测 | 状态 |
+|---|---|---|
+| 拒绝、撤销、参数或 prompt 变化 | Mock HTTP 调用次数为 0 | 通过 |
+| 已授权重复发送 | Mock HTTP 调用一次；再次调用被拦截 | 通过 |
+| 两个并发消费请求 | 一个 consumed、一个 blocked | 通过 |
+| 编辑已批准正文 | 版本递增，导出被拦截 | 通过 |
+| 重新批准并导出 | python-docx 重新打开，正文包含修订观点 | 通过 |
+| 来源版本变化 | 旧审批失效，不能导出 | 通过 |
+| 正式审核页面 | Streamlit AppTest 完成逐条批准与最终批准 | 通过 |
+| 全组合并回归 | 85 passed、2 skipped、35 subtests passed | 通过 |
+| 三篇定版 PDF 的真实素材彩排 | 下载时 SSL / 内容不完整，尚未完成 | 待测 |
 
-| 场景 | 操作与输入 | 预期 | 实测与证据 | 状态 |
-|---|---|---|---|---|
-| 正常流程 | | | | 待测 |
-| 异常与恢复 | | | | 待测 |
+测试命令 `python -m pytest -q`。跳过两项依赖下载定版 PDF 的测试。真实调用相关测试均使用模拟 HTTP 响应，无密钥、无实际费用。
 
-- 版本、运行方法、交接对象与文件位置：
-- 设计选择、备选方案与理由：
-- AI 编程建议、人工修正和复测结果：
-- 演示步骤、限制与备用方案：
+## 演示与材料
+
+- D_实际导出样稿.docx：由正式导出 API 实际生成，使用明确标注的合成 PDF 示例。中文正文与 APA 文内引用可编辑。
+- 正式审核页：逐条回查原文 → 保存修改 → 检查导出被拦截 → 逐条重新批准 → 最终批准 → 下载 Word。
+- AI 辅助开发纠错：初版切换默认审核入口导致 A 原离线 UI 测试失败，恢复原入口并补充正式页面集成用例，复测通过。
+- 正式三篇素材的最终彩排及实际 Word 图形界面检查需确认，在组内共享位置补充录屏和演示文件。
+
+### 交付补充
+
+本地共享材料目录 `ResearchMate_D_正式交付/`：
+- `D_实际导出样稿.docx`：在浏览器实际点击导出，内容为重新审批后的修订观点，已用 python-docx 重读并启动 Microsoft Word 打开。
+- `D_答辩展示.pptx`：两页设计与实测展示。
+- `D_离线操作演示.webm`：56 秒实际操作画面序列，包含合成样例、来源回查、手工综述、审核、修改拦截、重新批准和下载 Word。静音，使用合成数据，未连接外部模型。尚需完整三篇论文导入至 Word 图形界面的录屏。
+
+浏览器实测：第一次批准后可下载，修改后下载按钮计数为 0，再批准后生成新 Word。样稿包含修订文字和 APA 文内引用。
+
+### 三篇本地发表论文完整流程复测（2026-12-19）
+
+按组员 D 的要求替换无法下载的定版素材，使用本机已有的三篇论文，主题为多模态空间智能：
+
+- Caffagni 等，The Revolution of Multimodal Large Language Models: A Survey，Findings of ACL 2024。
+- Yang 等，Thinking in Space: How Multimodal Large Language Models See, Remember, and Recall Spaces，CVPR 2025。
+- Gu 等，ConceptGraphs: Open-Vocabulary 3D Scene Graphs for Perception and Planning，ICRA 2024。
+
+在整合版真实任务页面，通过浏览器逐篇上传本地 PDF、核对书目、保存物理第 1 页证据，三条均通过原文校验。预览跨篇请求后明确拒绝发送，手工撰写涵盖三篇来源的综述，逐条审核并批准最终导出。修改正文后下载按钮消失，再次批准后下载新版 DOCX。Microsoft Word 实际打开显示中文正文与三条参考文献，文档结构可编辑；本机 Word 未激活，无法在该应用内验证保存修改。未调用真实模型。部分会议书目信息未填入导入表，参考文献保留已知作者、标题、年份和有效 DOI（如有）。
+
+交付文件：`D_三篇论文实际导出.docx`、`D_三篇论文完整操作演示.webm`（实际操作截图序列制作，含实际 Word 打开画面，静音）。材料保存在组内待共享的 `ResearchMate_D_正式交付/`。此前两项依赖原定视频物理论文的测试仍跳过。

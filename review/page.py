@@ -74,6 +74,6 @@ def render(task_id: str) -> None:
             path = export_docx(task_id, Path(folder) / "ResearchMate.docx")
             st.download_button("下载 Word", path.read_bytes(), "ResearchMate.docx",
                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                               on_click="rerun")
+                               on_click="ignore")
     else:
         st.info("请逐条审批纳入正文的观点，再批准最终导出。")
