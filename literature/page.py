@@ -254,7 +254,30 @@ def _annotation_panel(task, key, items, current):
                 _annotation_card(task, key, item)
 
 
-def _reader(task: Task, key: str, preview: bool, clicked=None) -> tuple[Paper, int] | None:
+def _reader_action(task_id, key, paper, page, pages, action):
+    """Apply a PDF click/selection before the right-hand form is rendered."""
+    if not isinstance(action, dict):
+        return
+    if action.get("paper") != f"pdf:{task_id}:{paper.paper_id}:{paper.version}":
+        return
+    if action.get("type") == "clear":
+        st.session_state.pop(f"{key}:annotation", None)
+        return
+    if action.get("type") != "selection":
+        return
+    selected_page, text = action.get("page"), action.get("text")
+    if type(selected_page) is not int or not 1 <= selected_page <= pages:
+        return
+    if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+        return
+    st.session_state.pop(f"{key}:annotation", None)
+    st.session_state[f"{key}:tool"] = "原句摘录"
+    form_key = f"{key}:excerpt:{paper.paper_id}:{paper.version}:{page}"
+    st.session_state[f"{form_key}:source"] = str(selected_page)
+    st.session_state[f"{form_key}:text"] = text.strip()
+
+
+def _reader(task: Task, key: str, preview: bool, clicked=None, action=None) -> tuple[Paper, int] | None:
     papers = {paper.paper_id: paper for paper in task.papers if paper.pdf_path}
     if not papers:
         with st.container(border=True, key="rm-reader-empty"):
@@ -293,6 +316,7 @@ def _reader(task: Task, key: str, preview: bool, clicked=None) -> tuple[Paper, i
             st.error(f"无法显示这篇论文：{error}")
             return
 
+    _reader_action(task.task_id, key, paper, page, pages, action)
     marks = () if preview else annotations.for_paper(task.task_id, paper.paper_id, paper.version)
     if isinstance(clicked, str) and any(a.annotation_id == clicked for a in marks):
         st.session_state[f"{key}:annotation"] = clicked
@@ -358,6 +382,11 @@ def _excerpt_form(task: Task, paper: Paper, page: int, original: str, key: str, 
     st.subheader("标记原文")
     st.caption("在 PDF 里选中文字。你可以只画线，也可以直接保存为证据。")
     form_key = f"{key}:excerpt:{paper.paper_id}:{paper.version}:{page}"
+    if st.session_state.pop(f"{form_key}:reset", False):
+        st.session_state.pop(f"{form_key}:source", None)
+        st.session_state.pop(f"{form_key}:text", None)
+        st.session_state.pop(f"{form_key}:annotation-note", None)
+    st.html('<span hidden data-rm-excerpt-form></span>')
     with st.form(form_key, border=False):
         selected_page = st.text_input("摘录所在页", str(page), key=f"{form_key}:source")
         excerpt = st.text_area("选取的原文", height=135, placeholder="在 PDF 中选择文字，或粘贴原文…",
@@ -380,7 +409,7 @@ def _excerpt_form(task: Task, paper: Paper, page: int, original: str, key: str, 
         if underline:
             mark = annotations.add(task.task_id, paper.paper_id, paper.version, page, excerpt, annotation_note)
             st.session_state[f"{key}:annotation"] = mark.annotation_id
-            st.session_state[f"{key}:jump-count"] = st.session_state.get(f"{key}:jump-count", 0) + 1
+            st.session_state[f"{form_key}:reset"] = True
             st.session_state[f"{key}:notice"] = ("success", "已保存普通画线批注，未加入证据库。")
             st.rerun()
         item = create_evidence(task, paper.paper_id, page, excerpt)
@@ -447,11 +476,12 @@ def render(task_id: str) -> None:
 
     with st.container(key="rm-pdf-workspace"):
         st.html(Path(__file__).with_name("reader.html"))
-        events = _selection(key="rm-selection", height=0, on_annotation_change=lambda: None)
+        events = _selection(key="rm-selection", height=0, on_annotation_change=lambda: None,
+                            on_reader_action_change=lambda: None)
         reader, controls = st.columns([3, 1.25], gap="small")
         with controls, st.container(key="rm-reader-review", border=False):
             tabs()
-            selection = _reader(task, key, preview, clicked=events.annotation)
+            selection = _reader(task, key, preview, clicked=events.annotation, action=events.reader_action)
         with reader, st.container(key="rm-reader-document"):
             if selection:
                 _document(task, key, *selection)

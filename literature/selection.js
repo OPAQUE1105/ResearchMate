@@ -20,11 +20,11 @@ export default function install({setTriggerValue}) {
         }
         .rm-underline-layer { position:absolute; inset:0; pointer-events:none; z-index:11; }
         .rm-underline {
-          position:absolute; pointer-events:auto; height:9px; padding:0; border:0;
-          background:transparent; cursor:pointer; transform:translateY(-5px);
+          position:absolute; pointer-events:auto; height:7px; padding:0; border:0;
+          background:transparent; cursor:pointer; transform:translateY(-2px);
         }
         .rm-underline::after {
-          content:""; display:block; position:absolute; left:0; right:0; top:3px;
+          content:""; display:block; position:absolute; left:0; right:0; top:0;
           border-bottom:2px solid #335cd1; pointer-events:none;
         }
         .rm-underline:hover::after, .rm-underline:focus-visible::after,
@@ -59,12 +59,21 @@ export default function install({setTriggerValue}) {
       let desiredUnderlines = new Map();
       const shownUnderlines = new Map();
       let wantedAnnotation;
+      let wantedExcerpt = false;
       const focusAnnotation = () => {
         const card = root.querySelector('[data-rm-active-annotation]');
         const active = card?.dataset.rmActiveAnnotation;
         for (const button of doc.querySelectorAll('.rm-underline')) {
           const pressed = String(button.dataset.annotation === active);
           if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+        }
+        if (wantedExcerpt && !active) {
+          const form = root.querySelector('[data-rm-excerpt-form]');
+          if (form) {
+            wantedExcerpt = false;
+            form.closest('[data-testid=stElementContainer]')?.nextElementSibling
+              ?.scrollIntoView({block:'nearest'});
+          }
         }
         if (wantedAnnotation && active === wantedAnnotation) {
           wantedAnnotation = undefined;
@@ -97,7 +106,9 @@ export default function install({setTriggerValue}) {
             line.dataset.annotation = id;
             line.addEventListener('click', event => {
               event.preventDefault();
-              if (event.detail && !doc.getSelection()?.isCollapsed) doc.getSelection()?.removeAllRanges();
+              const selection = doc.getSelection();
+              if (event.detail && selection?.rangeCount && !selection.isCollapsed) selection.removeAllRanges();
+              wantedExcerpt = false;
               wantedAnnotation = id;
               const toggle = root.querySelector('#rm-hide-review');
               if (toggle?.checked) toggle.click();
@@ -171,41 +182,50 @@ export default function install({setTriggerValue}) {
       targetObserver.observe(root, {childList:true, subtree:true, attributes:true,
                                     attributeFilter:['data-rm-pdf-target']});
       locate();
-      // Stage the selection inside the form. No Enter, focus or navigation events.
-      const fill=(field,value)=>{
-        const proto=field.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
-        Object.getOwnPropertyDescriptor(proto,'value').set.call(field,value);
-        field.dispatchEvent(new Event('input',{bubbles:true}));
+      const isReader = () => Boolean(root.querySelector(".st-key-rm-reader-toolbar"));
+      const plainClick = event => {
+        if (!isReader() || !target?.id?.[0] || event.target.closest?.('.rm-underline, a, button')) return;
+        const selected = doc.getSelection();
+        if (selected?.rangeCount && !selected.isCollapsed) return;
+        if (!root.querySelector('[data-rm-active-annotation]')) return;
+        wantedAnnotation = undefined;
+        wantedExcerpt = false;
+        keepPosition();
+        const rail = root.querySelector('.st-key-rm-reader-review');
+        if (rail) rail.scrollTop = 0;
+        setTriggerValue('reader_action', {type:'clear', paper:target.id[0]});
       };
-      const capture=()=>{
-        const selection=doc.getSelection();
-        if(!selection?.rangeCount || selection.isCollapsed) return;
-        const range=selection.getRangeAt(0);
-        const pageOf=node=>(node.nodeType===1?node:node.parentElement)?.closest('.page');
-        const page=pageOf(range.startContainer);
-        const text=selection.toString().trim();
-        const field=root.querySelector('textarea[aria-label="选取的原文"]');
-        const number=root.querySelector('input[aria-label="摘录所在页"]');
-        if(!root.querySelector(".st-key-rm-reader-toolbar") || !page || !text || !field || !number) return;
-        const index=Array.from(doc.querySelectorAll('#pdfViewer .page')).indexOf(page);
-        if(index<0) return;
-        if(page!==pageOf(range.endContainer)){
-          const toggle=root.querySelector('#rm-hide-review');
-          if(toggle?.checked) toggle.click();
-          number.setCustomValidity('跨页内容请分开摘录');
-          number.reportValidity();
-          number.setCustomValidity('');
+      const capture = () => {
+        if (!isReader() || !target?.id?.[0]) return;
+        const selection = doc.getSelection();
+        if (!selection?.rangeCount || selection.isCollapsed) return;
+        const range = selection.getRangeAt(0);
+        const pageOf = node => (node.nodeType === 1 ? node : node.parentElement)?.closest('.page');
+        const page = pageOf(range.startContainer);
+        const text = selection.toString().trim();
+        if (!page || !text || text.length > 4000) return;
+        const index = Array.from(doc.querySelectorAll('#pdfViewer .page')).indexOf(page);
+        if (index < 0) return;
+        const toggle = root.querySelector('#rm-hide-review');
+        if (toggle?.checked) toggle.click();
+        if (page !== pageOf(range.endContainer)) {
+          const number = root.querySelector('input[aria-label="摘录所在页"]');
+          number?.setCustomValidity('跨页内容请分开摘录');
+          number?.reportValidity();
+          number?.setCustomValidity('');
           return;
         }
-        number.setCustomValidity('');
-        fill(number,String(index+1));
-        fill(field,text);
-        const toggle=root.querySelector('#rm-hide-review');
-        if(toggle?.checked) toggle.click();
+        wantedAnnotation = undefined;
+        wantedExcerpt = true;
+        keepPosition();
+        setTriggerValue('reader_action', {type:'selection', paper:target.id[0], page:index+1, text});
       };
-      doc.addEventListener('mouseup',()=>requestAnimationFrame(capture));
-      doc.addEventListener('keyup',event=>{if(event.shiftKey) capture()});
-      doc.addEventListener('touchend',()=>setTimeout(capture,100));
+      doc.addEventListener('click', plainClick);
+      doc.addEventListener('mouseup', event => {
+        if (event.button === 0) requestAnimationFrame(capture);
+      });
+      doc.addEventListener('keyup', event => { if (event.shiftKey) capture(); });
+      doc.addEventListener('touchend', () => setTimeout(capture, 100));
       // A panel change can rerender the same component without changing its width.
       // A different source creates a fresh iframe and follows its own citation.
       const keepPosition=()=>{

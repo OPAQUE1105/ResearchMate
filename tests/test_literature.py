@@ -469,3 +469,48 @@ def test_pdf_annotation_is_independent_until_promoted(source_task, local_store):
     click("删除画线批注")
     assert not annotations.for_paper(task.task_id, paper.paper_id, paper.version)
     assert database.load_task(task.task_id).evidence == [item]
+
+def test_pdf_click_resets_sidebar_and_allows_consecutive_underlines(source_task, local_store):
+    import json
+    from literature import annotations
+    from streamlit.components.v2.bidi_component.main import _make_trigger_id
+
+    source, task = source_task
+    paper = pdf_parser.import_paper(Task("Temp", "Sample"), task.papers[0], source)
+    task = database.save_task(replace(task, papers=[paper]))
+    first = annotations.add(task.task_id, paper.paper_id, paper.version, 1,
+                            "First page has its own result.", "第一条")
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+    app.button(key="workspace-nav:sources").click().run()
+    next(b for b in app.button if b.label == "打开").click().run()
+    viewer = f"pdf:{task.task_id}:{paper.paper_id}:{paper.version}"
+
+    def event(name, value):
+        component = next(e for e in app.get("bidi_component") if "rm-selection" in e.proto.id)
+        state = app._tree.get_widget_states()
+        entry = state.widgets.add()
+        entry.id = _make_trigger_id(component.proto.id, "events")
+        entry.json_trigger_value = json.dumps([{"event": name, "value": value}])
+        app._run(state)
+        assert not app.exception and not app.error
+
+    def active():
+        return any("data-rm-active-annotation=" in h.value for h in app.html)
+
+    event("annotation", first.annotation_id)
+    assert active()
+    event("reader_action", {"type": "clear", "paper": viewer})
+    assert not active()
+    event("annotation", first.annotation_id)
+    assert active()
+    event("reader_action", {"type": "selection", "paper": viewer, "page": 3,
+                            "text": "A ball falls to the ground."})
+    assert not active()
+    assert next(t.value for t in app.text_area if t.label == "选取的原文") == "A ball falls to the ground."
+    assert next(t.value for t in app.text_input if t.label == "摘录所在页") == "3"
+    next(b for b in app.button if b.label == "画线并保存批注").click().run()
+    assert not app.exception and not app.error
+    assert active()
+    assert not next(t.value for t in app.text_area if t.label == "选取的原文")
+    assert [a.page for a in annotations.for_paper(task.task_id, paper.paper_id, paper.version)] == [1, 3]
+    assert not database.load_task(task.task_id).evidence
