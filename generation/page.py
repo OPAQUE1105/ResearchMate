@@ -274,8 +274,7 @@ def _writing_source(st, task, key, ref):
         review_page.show_pdf(st, task.task_id, (ref, paper, item, st.session_state[key + ":source-jump"]))
 
 
-def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
-    st.subheader("当前段落")
+def _history_picker(st, task, key, evidence):
     active = st.session_state.get(key + ":active-draft")
     options = {d.draft_id: d for d in task.drafts}
     if key + ":active-draft" not in st.session_state:
@@ -313,9 +312,15 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
         if st.session_state.get(choice_key) is not None and st.session_state[choice_key] not in options:
             st.session_state[choice_key] = active if active in options else None
         choices = [None, *options]
-        st.selectbox("切换段落", choices, index=choices.index(active) if active in choices else 0,
-                     format_func=lambda ref: labels.get(ref, "选择历史草稿" if ref is None else str(ref)),
+        st.selectbox("历史草稿", choices, index=choices.index(active) if active in choices else 0,
+                     format_func=lambda ref: labels.get(ref, "打开以前保存的段落" if ref is None else str(ref)),
                      key=choice_key, on_change=open_saved)
+
+
+def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
+    st.subheader("当前段落")
+    active = st.session_state.get(key + ":active-draft")
+    options = {d.draft_id: d for d in task.drafts}
     selected_refs = _selected_evidence(st, key, evidence, papers)
     if active not in options:
         st.info("填写写作意图并选择证据，生成的段落将在这里显示。"
@@ -486,6 +491,7 @@ def render(task_id: str) -> None:
     left, right = st.columns([1, 1.15], gap="medium")
     if real:
         with right:
+            _history_picker(st, task, key, evidence)
             method = st.radio("撰写方式", ["AI 写", "自己写"], horizontal=True, key=key + ":method")
             ai = method == "AI 写"
             intent = _writing_intent(st, key, current) if ai else ""

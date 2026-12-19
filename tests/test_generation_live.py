@@ -529,7 +529,7 @@ def test_switch_saved_draft_handles_stale_display_labels_and_common_prefix(setup
     task = db.save_task(replace(task, drafts=[old, first, second]))
     app = _writing_app()
     def pick(value, *, wire=False):
-        widget = next(s for s in app.selectbox if s.label == "切换段落")
+        widget = next(s for s in app.selectbox if s.label == "历史草稿")
         if wire:
             states = app._tree.get_widget_states()
             next(state for state in states.widgets if state.id == widget.id).string_value = value
