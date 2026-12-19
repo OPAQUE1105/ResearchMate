@@ -8,7 +8,7 @@ from generation.prompts import _prompt
 def parse_claims(task, request, result, kind):
     if (request.kind != kind or request.task_id != task.task_id or task.mode != request.mode
             or not request.request_id or result.request_id != request.request_id
-            or request.prompt != _prompt(task, kind, request.evidence_ids)):
+            or request.prompt != _prompt(task, kind, request.evidence_ids, request.writing_intent)):
         raise ValueError("请求、任务或证据已变化，请重新预览。")
     data = json.loads(result.text)
     rows = data.get("claims") if isinstance(data, dict) else None
@@ -28,8 +28,13 @@ def parse_claims(task, request, result, kind):
                 or len(ids) != len(set(ids))):
             raise ValueError("存在未知、未选择、重复或缺失的引用。")
         cited.update(sources[i] for i in ids)
-        drafts.append(Draft(uuid4().hex, 1, claim.strip(), tuple(ids), kind=kind, origin=request.mode))
-    if kind == "synthesis" and len(cited) < 2:
+        english = row.get("english", "")
+        if request.writing_intent and request.mode == "live" and (
+                not isinstance(english, str) or not english.strip()):
+            raise ValueError("模型未返回完整的中英文段落，请重新生成。")
+        drafts.append(Draft(uuid4().hex, 1, claim.strip(), tuple(ids), kind=kind,
+                            origin=request.mode, english=english.strip() if isinstance(english, str) else ""))
+    if kind == "synthesis" and len(cited) < 2 and not request.writing_intent:
         raise ValueError("综述实际引用不足两篇论文。")
     return drafts
 

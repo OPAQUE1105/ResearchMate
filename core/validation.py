@@ -29,6 +29,7 @@ def record_ids(task: Task) -> set[tuple[str, str]]:
         ("task", [task], "task_id"),
         ("paper", task.papers, "paper_id"),
         ("evidence", task.evidence, "evidence_id"),
+        ("overview", task.overviews, "note_id"),
         ("draft", task.drafts, "draft_id"),
         ("request", task.consents, "request_id"),
     ):
@@ -75,6 +76,17 @@ def validate_snapshot(task: Task, previous: Task) -> Task:
         if old and paper != old and paper.version <= old.version:
             raise RuntimeError("更换论文或书目必须递增来源版本。")
 
+    old_notes = {n.note_id: n for n in previous.overviews}
+    seen = set()
+    for note in task.overviews:
+        _required(note.text)
+        _positive(note.paper_version)
+        paper = papers.get(note.paper_id)
+        key = (note.paper_id, note.paper_version)
+        if not paper or key in seen or (paper.version != note.paper_version and old_notes.get(note.note_id) != note):
+            raise ValueError("每个论文版本只能保存一份大意，请核对来源版本。")
+        seen.add(key)
+
     old_evidence = {e.evidence_id: e for e in previous.evidence}
     evidence = {e.evidence_id: e for e in task.evidence}
     stale = set()
@@ -101,6 +113,8 @@ def validate_snapshot(task: Task, previous: Task) -> Task:
     invalidated = set()
     for draft in task.drafts:
         _required(draft.claim)
+        if not isinstance(draft.english, str):
+            raise ValueError("英文段落格式无效。")
         _positive(draft.version)
         if (draft.kind not in ("summary", "synthesis") or draft.origin not in ("manual", task.mode)
                 or draft.status not in ("pending", "approved", "rejected")):

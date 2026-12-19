@@ -246,7 +246,7 @@ def test_literature_search_add_verify_and_attach_through_the_page(source_task, m
     monkeypatch.setattr(crossref, "lookup_doi", lookup)
 
     app = AppTest.from_file(ROOT / "app.py", default_timeout=10).run()
-    app.sidebar.radio[0].set_value("文献与证据").run()
+    app.button(key="workspace-nav:sources").click().run()
     app.text_input[0].set_value("A searchable paper")
     next(button for button in app.button if button.label == "搜索 OpenAlex").click().run()
     next(button for button in app.button if button.label == "加入文献库").click().run()
@@ -273,7 +273,7 @@ def test_literature_page_import_save_and_return_to_evidence(source_task, monkeyp
     monkeypatch.setattr(pdf_parser, "DATA_DIR", source.parent / "data")
     monkeypatch.setattr(openalex, "search_papers", Mock(side_effect=RuntimeError("无法连接 OpenAlex。")))
     page = AppTest.from_file(ROOT / "app.py", default_timeout=10).run()
-    page.sidebar.radio[0].set_value("文献与证据").run()
+    page.button(key="workspace-nav:sources").click().run()
     page.text_input[0].set_value("Example paper")
     next(button for button in page.button if button.label == "搜索 OpenAlex").click().run()
     assert any("无法连接 OpenAlex" in message.value for message in page.error)
@@ -310,7 +310,7 @@ def test_literature_page_import_save_and_return_to_evidence(source_task, monkeyp
     assert not page.error
     assert page.number_input[0].value == 3
     assert "A ball falls to the ground." in page.code[0].value
-    assert page.get("image")
+    assert page.get("component_instance")
     page.segmented_control[0].set_value("文献库").run()
     page.segmented_control[0].set_value("证据阅读").run()
     assert page.number_input[0].value == 3
@@ -322,10 +322,92 @@ def test_literature_reads_saved_records_through_task_database(source_task, monke
     paper = pdf_parser.import_paper(Task("T1", "Example task"), task.papers[0], source)
     database.save_task(replace(task, papers=[paper]))
     page = AppTest.from_file(ROOT / "app.py", default_timeout=10).run()
-    page.sidebar.radio[0].set_value("文献与证据").run()
+    page.button(key="workspace-nav:sources").click().run()
     next(button for button in page.button if button.label == "打开").click().run()
 
     assert not page.exception
     assert not page.error
     assert "First page has its own result." in page.code[0].value
     assert not any("本地联调" in item.value for item in page.caption)
+
+
+def test_excerpt_index_and_original_selection(source_task, monkeypatch, local_store):
+    from literature.page import _match_selection
+    from literature.evidence import create_evidence
+
+    assert _match_selection("An ofﬁce\nspace.", "office space") == "ofﬁce\nspace"
+    source, task = source_task
+    monkeypatch.setattr(pdf_parser, "DATA_DIR", source.parent / "data")
+    paper = pdf_parser.import_paper(Task("T1", "Example task"), task.papers[0], source)
+    task = replace(task, papers=[paper], evidence=[])
+    item = create_evidence(task, paper.paper_id, 3, "A ball falls to the ground.")
+    database.save_task(replace(task, evidence=[item]))
+    database.save_task(Task("Other", "Another task"))
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=10).run()
+    app.button(key="workspace-nav:excerpts").click().run()
+    assert not app.exception
+    app.main.text_input[0].set_value("absent")
+    next(b for b in app.button if b.label == "搜索").click().run()
+    assert not any(b.label == "查看原文" for b in app.button)
+    app.main.text_input[0].set_value("ball")
+    next(b for b in app.button if b.label == "搜索").click().run()
+    next(b for b in app.button if b.label == "查看原文").click().run()
+    assert not app.exception and app.session_state["current_task"] == task.task_id
+    assert app.number_input[0].value == 3
+
+
+def test_reading_ai_overview_and_search(source_task, local_store, monkeypatch):
+    source, task = source_task
+    paper = pdf_parser.import_paper(Task("T1", "Example task"), task.papers[0], source)
+    task = database.save_task(replace(task, mode="live", papers=[paper]))
+    monkeypatch.setenv("QWEN_API_KEY", "testing")
+    monkeypatch.setenv("TONGJI_API_KEY", "testing")
+    response = Mock(status_code=200)
+    post = Mock(return_value=response)
+    monkeypatch.setattr(requests, "post", post)
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+
+    def click(label):
+        next(b for b in app.button if b.label == label).click().run()
+        assert not app.exception and not app.error
+
+    click("整理文献")
+    click("打开")
+    app.main.radio[0].set_value("整篇大意").run()
+    post.assert_not_called()
+    response.json.return_value = {"choices": [{"finish_reason": "stop", "message": {
+        "content": '{"overview":"全文介绍了小球下落。"}'}}]}
+    click("生成整篇大意")
+    assert "[PDF 3] A ball" in post.call_args.kwargs["json"]["messages"][0]["content"]
+    click("采用到编辑框")
+    click("保存大意")
+    saved = database.load_task(task.task_id)
+    assert saved.overviews[0].assisted and not saved.evidence
+    app.main.radio[0].set_value("AI 找原句").run()
+    next(f for f in app.text_input if f.label == "想找什么原文？").set_value("球落在哪里")
+    response.json.return_value = {"choices": [{"finish_reason": "stop", "message": {
+        "content": '{"terms":["ball","小球"]}'}}]}
+    assert post.call_count == 1
+    click("搜索")
+    assert post.call_count == 2
+    assert "ground" not in post.call_args.kwargs["json"]["messages"][0]["content"]
+    click("保存并定位原文")
+    assert app.number_input[0].value == 3
+    app.button(key="workspace-nav:excerpts").click().run()
+    app.main.text_input[0].set_value("掉落的物体")
+    click("搜索")
+    assert {"编辑大意", "查看原文"} <= {b.label for b in app.button}
+    click("编辑大意")
+    assert app.text_area[0].value == "全文介绍了小球下落。"
+    assert post.call_count == 3
+    app.button(key="workspace-nav:excerpts").click().run()
+    post.side_effect = requests.ConnectionError("offline")
+    app.main.text_input[0].set_value("ball")
+    click("搜索")
+    assert any(b.label == "查看原文" for b in app.button)
+    assert any("AI 暂不可用" in c.value for c in app.caption)
+    assert post.call_count == 4
+    app.main.text_input[0].set_value("")
+    click("搜索")
+    assert {"编辑大意", "查看原文"} <= {b.label for b in app.button}
+    assert post.call_count == 4

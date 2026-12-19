@@ -2,7 +2,7 @@
 
 import pytest
 
-from core import database
+from core import config, database
 from literature import pdf_parser
 
 
@@ -15,5 +15,6 @@ def local_store(tmp_path, monkeypatch):
     for module in (database, pdf_parser):
         monkeypatch.setattr(module, "ROOT", tmp_path)
         monkeypatch.setattr(module, "DATA_DIR", path.parent)
+    monkeypatch.setattr(config, "DATA_DIR", path.parent)
     init(path)
     return path

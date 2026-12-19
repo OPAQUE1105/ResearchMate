@@ -56,6 +56,7 @@ class Draft:
     status: Literal["pending", "approved", "rejected"] = "pending"
     kind: Kind = "synthesis"
     origin: Literal["manual", "mock", "live"] = "manual"
+    english: str = ""
 
 
 @dataclass(frozen=True)
@@ -64,13 +65,15 @@ class GenerationRequest:
 
     task_id: str
     request_id: str
-    kind: Kind
+    kind: Literal["summary", "synthesis", "overview", "search"]
     mode: Mode
     model: str
     prompt: str
     evidence_ids: tuple[str, ...]
     endpoint: str
     max_tokens: int
+    reading_input: str = ""
+    writing_intent: str = ""
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,15 @@ class GenerationResult:
     cost_cny: float | None = None
 
 
+@dataclass(frozen=True)
+class Overview:
+    note_id: str
+    paper_id: str
+    paper_version: int
+    text: str
+    assisted: bool = False
+
+
 @dataclass
 class Task:
     """一次研究任务的完整快照。revision 用于避免旧页面覆盖新状态。"""
@@ -118,3 +130,4 @@ class Task:
     drafts: list[Draft] = field(default_factory=list)
     consents: list[Consent] = field(default_factory=list)
     approvals: list[Approval] = field(default_factory=list)
+    overviews: list[Overview] = field(default_factory=list)

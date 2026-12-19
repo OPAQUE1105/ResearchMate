@@ -12,6 +12,7 @@ from core.models import Approval, Consent, Draft, Evidence, Paper, Task
 
 def test_settings_do_not_export_other_environment_values(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "ROOT", tmp_path)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
     (tmp_path / ".env").write_text("QWEN_MODEL=test\nQWEN_API_KEY=file\nOPENALEX_API_KEY= \nOTHER=a")
     monkeypatch.setenv("QWEN_API_KEY", " env ")
     for name in ("QWEN_MODEL", "OPENALEX_API_KEY"):

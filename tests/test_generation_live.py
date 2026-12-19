@@ -30,7 +30,7 @@ def setup_live(local_store, monkeypatch):
     response = Mock(status_code=200)
     response.json.return_value = {
         "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(
-            {"claims": [{"claim": "测试结果", "evidence_ids": ["e"]}]})}}],
+            {"claims": [{"claim": "测试结果", "english": "Test result.", "evidence_ids": ["e"]}]})}}],
         "usage": {"prompt_tokens": 100, "completion_tokens": 10}}
     post = Mock(return_value=response)
     monkeypatch.setattr(requests, "post", post)
@@ -101,32 +101,9 @@ def test_failure_no_auto_retry(setup_live, case):
     post.assert_called_once()
 
 
-def test_clicks(setup_live):
-    task, req, post = setup_live
-    app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
-    app.sidebar.radio[0].set_value("AI 写作").run()
-
-    def click(label):
-        next(b for b in app.button if b.label == label).click().run()
-        assert not app.exception and not app.error
-
-    click("预览真实请求")
-    click("拒绝发送")
-    click("预览真实请求")
-    click("允许本次请求")
-    click("撤销授权")
-    click("预览真实请求")
-    click("允许本次请求")
-    post.assert_not_called()
-    click("发送一次并生成")
-    post.assert_called_once()
-    assert [c.status for c in db.load_task(task.task_id).consents] == ["denied", "revoked", "consumed"]
-    assert any(t.value == "测试结果" for t in app.text_area)
-
-
 def _writing_app():
     app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
-    app.sidebar.radio[0].set_value("AI 写作").run()
+    app.button(key="workspace-nav:writing").click().run()
     assert not app.exception and not app.error
     return app
 
@@ -136,37 +113,66 @@ def _click(app, label):
     assert not app.exception and not app.error
 
 
-@pytest.mark.parametrize("remaining", [[], ["e"]])
-@pytest.mark.parametrize("allowed", [False, True])
-def test_invalid_selection_revokes_preview_and_requires_new_id(setup_live, remaining, allowed):
+def _prepare(app, task, ids=("e",)):
+    app.text_area(key=f"writing:{task.task_id}:intent").set_value("写一段英文方法分析").run()
+    for ref in ids:
+        app.checkbox(key=f"writing:{task.task_id}:pick:{ref}").check().run()
+
+
+def test_clicks(setup_live):
+    task, req, post = setup_live
+    app = _writing_app()
+    assert next(b for b in app.button if b.label == "生成草稿").disabled
+    _prepare(app, task)
+    post.assert_not_called()
+    _click(app, "生成草稿")
+    post.assert_called_once()
+    prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert "写一段英文方法分析" in prompt and "Test sentence" in prompt
+    assert [c.status for c in db.load_task(task.task_id).consents] == ["consumed"]
+    assert any(t.value == "测试结果" for t in app.text_area)
+    assert any(t.value == "Test result." for t in app.text_area)
+
+
+def test_writing_dialogue_retains_evidence_and_new_chat_clears(setup_live):
     task, _, post = setup_live
     task.papers.append(Paper("Other", "Zhao", paper_id="p2"))
     task.evidence.append(Evidence("e2", "p2", 1, None, "Other text", "abstract"))
     db.save_task(task)
     app = _writing_app()
-    _click(app, "预览真实请求")
-    if allowed:
-        _click(app, "允许本次请求")
-    app.multiselect[0].set_value(remaining).run()
-    first = db.load_task(task.task_id).consents[0]
-    assert first.status == "revoked"
-    app.multiselect[0].set_value(["e", "e2"]).run()
-    assert all(b.label != "发送一次并生成" for b in app.button)
-    _click(app, "预览真实请求")
-    second = db.load_task(task.task_id).consents[-1]
-    assert second.status == "pending" and first.request_id != second.request_id
-    post.assert_not_called()
+    _prepare(app, task)
+    _click(app, "生成草稿")
+    initial = db.load_task(task.task_id).drafts[0]
+    app.checkbox(key=f"writing:{task.task_id}:pick:e2").check().run()
+    post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
+        {"claims": [{"claim": "修改后的中文", "english": "Revised English.", "evidence_ids": ["e", "e2"]}]})
+    app.chat_input[0].set_value("结合新增证据扩写").run()
+    assert not app.exception and not app.error
+    changed = db.load_task(task.task_id).drafts[0]
+    assert changed.draft_id == initial.draft_id and changed.version == 2
+    assert changed.evidence_ids == ("e", "e2")
+    assert "结合新增证据扩写" in post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert "Other text" in post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert "Test result." in post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert any(t.value == "Revised English." for t in app.text_area)
+    _click(app, "新建对话")
+    assert app.text_area(key=f"writing:{task.task_id}:intent").value == ""
+    assert not any(c.value for c in app.checkbox)
+    assert not app.chat_input
+    assert db.load_task(task.task_id).drafts == [changed]
+    assert post.call_count == 2
 
 
 def test_manual_text_survives_authorization_until_saved(setup_live):
     task, _, post = setup_live
     app = _writing_app()
-    app.text_area[0].set_value("尚未保存的观点").run()
-    for label in ("预览真实请求", "拒绝发送", "预览真实请求", "允许本次请求", "撤销授权"):
-        _click(app, label)
-        assert app.text_area[0].value == "尚未保存的观点"
+    _prepare(app, task)
+    manual = lambda: next(t for t in app.text_area if t.label == "综述观点")
+    manual().set_value("尚未保存的观点").run()
+    app.run()
+    assert manual().value == "尚未保存的观点"
     _click(app, "保存为待审核观点")
-    assert app.text_area[0].value == ""
+    assert manual().value == ""
     assert db.load_task(task.task_id).drafts[0].claim == "尚未保存的观点"
     post.assert_not_called()
 
@@ -216,10 +222,95 @@ def test_switch_evidence_isolates_unsaved_manual_text(setup_live):
     task.evidence.append(Evidence("e2", "p", 1, None, "Another passage", "abstract"))
     db.save_task(task)
     app = _writing_app()
-    app.text_area[0].set_value("第一条").run()
-    app.main.selectbox[0].select("e2").run()
-    assert app.text_area[0].value == ""
-    app.text_area[0].set_value("第二条").run()
-    app.main.selectbox[0].select("e").run()
-    assert app.text_area[0].value == "第一条"
+    _prepare(app, task)
+    manual = lambda: next(t for t in app.text_area if t.label == "综述观点")
+    manual().set_value("第一条").run()
+    app.checkbox(key=f"writing:{task.task_id}:pick:e2").check().run()
+    app.checkbox(key=f"writing:{task.task_id}:pick:e").uncheck().run()
+    assert manual().value == ""
+    manual().set_value("第二条").run()
+    app.checkbox(key=f"writing:{task.task_id}:pick:e").check().run()
+    app.checkbox(key=f"writing:{task.task_id}:pick:e2").uncheck().run()
+    assert manual().value == "第一条"
     post.assert_not_called()
+
+
+def test_writing_search_preserves_selection_and_only_sends_checked_evidence(setup_live):
+    task, _, post = setup_live
+    task.papers.append(Paper("Other", "Zhao", paper_id="p2"))
+    task.evidence.append(Evidence("e2", "p2", 1, None, "Another passage", "abstract"))
+    db.save_task(task)
+    app = _writing_app()
+    _prepare(app, task)
+    original = post.return_value.json.return_value
+    post.return_value.json.return_value = {"choices": [{"finish_reason": "stop", "message": {
+        "content": '{"terms":["another"]}'}}]}
+    app.text_input(key=f"writing:{task.task_id}:search:q").set_value("另一篇")
+    _click(app, "搜索")
+    assert "Test sentence" not in post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert not any(c.key == f"writing:{task.task_id}:pick:e" for c in app.checkbox)
+    post.return_value.json.return_value = original
+    _click(app, "生成草稿")
+    prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert "Test sentence" in prompt and "Another passage" not in prompt
+    assert db.load_task(task.task_id).drafts[-1].evidence_ids == ("e",)
+
+
+
+def test_intent_request_includes_selected_paper_full_text(setup_live):
+    from literature.pdf_parser import import_pdf_bytes
+    from core.models import Metadata
+    from literature.evidence import create_evidence
+    import pymupdf
+
+    task, _, post = setup_live
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Evidence on the first page.")
+        pdf.new_page().insert_text((72, 72), "Experimental context on the second page.")
+        paper = import_pdf_bytes(task, Metadata("Full paper", "Chen"), pdf.tobytes())
+    task.papers.append(paper)
+    item = create_evidence(task, paper.paper_id, 1, "Evidence on the first page.")
+    task.evidence.append(item)
+    task = db.save_task(task)
+    model, endpoint = live.configuration()
+    req = build_request(task, "synthesis", (item.evidence_id,), model=model, endpoint=endpoint,
+                        intent="分析实验方法")
+    assert "Experimental context on the second page." in req.prompt
+    assert "Evidence on the first page." in req.prompt
+    assert "Test sentence" not in req.prompt
+    allow(req)
+    post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
+        {"claims": [{"claim": "根据证据的分析", "english": "Evidence-based analysis.", "evidence_ids": [item.evidence_id]}]})
+    updated = _save_generated(task, req)
+    assert updated.drafts[-1].evidence_ids == (item.evidence_id,)
+    post.assert_called_once()
+
+
+def test_model_settings_user_key_and_custom_endpoint(setup_live):
+    from core import config, model_settings
+
+    task, _, post = setup_live
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+    app.button(key="workspace-nav:settings").click().run()
+    next(s for s in app.selectbox if s.label == "模型服务商").select("custom").run()
+    app.text_input(key="model-id:custom").set_value("example-model")
+    app.text_input(key="custom-api-url").set_value("https://example.org/v1")
+    app.text_input(key="model-key:custom").set_value("user-test-key")
+    _click(app, "测试连接")
+    assert post.call_args.args[0] == "https://example.org/v1/chat/completions"
+    assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer user-test-key"
+    assert not post.call_args.kwargs["allow_redirects"]
+    assert not model_settings.path().exists()
+    _click(app, "保存设置")
+    assert config.load_settings()["CUSTOM_API_KEY"] == "user-test-key"
+    assert app.text_input(key="model-key:custom").value == ""
+    assert model_settings.path().stat().st_mode & 0o777 == 0o600
+    model, endpoint = live.configuration()
+    req = build_request(task, "summary", ("e",), model=model, endpoint=endpoint)
+    allow(req)
+    _save_generated(task, req)
+    assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer user-test-key"
+    assert "user-test-key" not in json.dumps(db.load_task(task.task_id), default=lambda o: o.__dict__)
+    _click(app, "清除密钥")
+    assert config.load_settings()["CUSTOM_API_KEY"] == ""
+    assert app.text_input(key="model-key:custom").value == ""

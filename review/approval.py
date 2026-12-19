@@ -45,7 +45,10 @@ def _stamp(task, draft):
     _validate(task, draft.claim, draft.evidence_ids)
     sources = [(asdict(p), asdict(e)) for p, e in
                (resolve_evidence(task, ref) for ref in draft.evidence_ids)]
-    content = json.dumps([task.task_id, asdict(draft), sources], sort_keys=True)
+    fields = asdict(draft)
+    if not draft.english:
+        fields.pop("english")
+    content = json.dumps([task.task_id, fields, sources], sort_keys=True)
     return Approval(task.task_id, sha256(content.encode()).hexdigest(), draft.draft_id, draft.version)
 
 

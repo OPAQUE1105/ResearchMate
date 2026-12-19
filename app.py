@@ -1,9 +1,21 @@
+from collections import Counter
+from pathlib import Path
+
 import streamlit as st
 
-from core import database, page as tasks, rehearsal_ui, task_manager
+from core import database, page as tasks, settings_page, task_manager
 from generation import page as writing
 from literature import page as papers
-from review import page as review
+from core.navigation import navigate
+
+
+_NAVIGATION = {
+    "任务管理": ("tasks", ":material/folder_open:"),
+    "文献与审核": ("sources", ":material/library_books:"),
+    "全部摘录": ("excerpts", ":material/format_quote:"),
+    "AI 写作": ("writing", ":material/edit_note:"),
+    "模型设置": ("settings", ":material/settings:"),
+}
 
 
 def main() -> None:
@@ -25,31 +37,39 @@ def _workspace() -> None:
         first = task_manager.create_task("空白任务")
         options[first.task_id] = first.name
 
+    st.html(Path(__file__).with_name("workspace.html"), unsafe_allow_javascript=True)
     st.sidebar.title("ResearchMate")
+    name_counts = Counter(options.values())
     next_id = st.session_state.pop("next_task", None)
     if next_id in options or st.session_state.get("current_task") not in options:
         st.session_state["current_task"] = next_id if next_id in options else next(iter(options))
     task_id = st.sidebar.selectbox(
-        "当前任务", list(options), key="current_task",
-        format_func=lambda key: f"{options[key]}  ·  {key[:6]}",
+        "当前任务", list(options), key="current_task", on_change=navigate, args=("任务管理",),
+        format_func=lambda key: f"{options[key]} · {key[:6]}" if name_counts[options[key]] > 1 else options[key],
     )
     task = database.load_task(task_id)
-    pages = {"任务管理": tasks.render, "文献与证据": papers.render,
-             "AI 写作": writing.render, "审核与导出": review.render}
-    selected = st.sidebar.radio("工作区", list(pages))
-    if task.mode == "mock":
-        st.sidebar.caption("模拟任务，写作内容不会发给模型。")
-        if st.sidebar.toggle("使用离线审核与导出", value=True, key=f"offline:{task_id}"):
-            pages["审核与导出"] = rehearsal_ui.review
-    else:
-        st.sidebar.caption("真实任务，向模型发送内容前须单独授权。")
-    st.sidebar.caption(f"本机 SQLite 已保存第 {task.revision} 版")
-    if selected != "任务管理":
+    pages = {"任务管理": tasks.render, "文献与审核": papers.render,
+             "全部摘录": papers.excerpts,
+             "AI 写作": writing.render, "模型设置": settings_page.render}
+    mode = "模拟模式" if task.mode == "mock" else "真实模式"
+    st.sidebar.caption(f"{mode} · 已保存到本机")
+    st.sidebar.caption("工作区")
+    selected = st.session_state.setdefault("workspace_page", "任务管理")
+    if selected not in pages:
+        selected = st.session_state.workspace_page = "任务管理"
+    for label, (route, icon) in _NAVIGATION.items():
+        st.sidebar.button(
+            label, icon=icon, width="stretch",
+            type="primary" if selected == label else "secondary",
+            key=f"workspace-nav:{route}",
+            on_click=navigate, args=("文献库" if route == "sources" else label,),
+        )
+    if selected not in ("任务管理", "全部摘录", "模型设置"):
         try:
             task_manager.open_task(task_id)
         except ValueError as exc:
             st.warning(str(exc))
-            if selected != "文献与证据":
+            if selected != "文献与审核":
                 return
     pages[selected](task_id)
 

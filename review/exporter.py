@@ -35,12 +35,14 @@ def export_docx(task_id: str, destination: Path) -> Path:
             paper, _ = resolve_evidence(task, ref)
             papers[paper.paper_id] = paper
             sources[paper.paper_id] = paper
-        rows.append((draft.claim, list(papers.values())))
+        rows.append((draft.claim, draft.english, list(papers.values())))
     plan = citation_plan(list(sources.values()))
     suffixes = {paper.paper_id: suffix for paper, suffix in plan}
-    for claim, papers in rows:
+    for claim, english, papers in rows:
         citations = sorted(format_citation(p, suffix=suffixes[p.paper_id])[1:-1] for p in papers)
         document.add_paragraph(claim + " (" + "; ".join(citations) + ")")
+        if english:
+            document.add_paragraph(english + " (" + "; ".join(citations) + ")")
     document.add_heading("参考文献", level=1)
     for paper, suffix in plan:
         para = document.add_paragraph()

@@ -1,0 +1,170 @@
+
+export default function install() {
+  const fit=()=>{
+    const root=document.querySelector('.st-key-rm-pdf-workspace');
+    if(!root) return;
+    const frame=root.querySelector('iframe[data-testid=stCustomComponentV1]');
+    if(!frame || frame.dataset.rmFit) return;
+    frame.dataset.rmFit='1';
+    const resize=()=>{
+      const doc=frame.contentDocument;
+      if(!doc?.body || doc.getElementById('rm-fit')) return;
+      const style=doc.createElement('style');
+      style.id='rm-fit';
+      style.textContent = `
+        #pdfContainer,.scrolling-container{height:100vh!important;overscroll-behavior:contain}
+        .rm-highlight {
+          position:absolute; pointer-events:none; z-index:10;
+          background:rgba(255,224,63,.52); mix-blend-mode:multiply;
+          border-radius:2px;
+        }
+      `;
+      doc.head.append(style);
+      // The viewer recentres on the annotation every time its width changes.
+      // Preserve the reader's page and fractional offset across those redraws.
+      let anchor, restoring=false, timer;
+      const remember=()=>{
+        const scroller=doc.querySelector('.scrolling-container');
+        if(!scroller || restoring) return;
+        const pages=Array.from(doc.querySelectorAll('#pdfViewer .page'));
+        const index=pages.findIndex(p=>p.offsetTop+p.offsetHeight>scroller.scrollTop);
+        const page=pages[index];
+        if(page && page.offsetHeight) anchor=[index,(scroller.scrollTop-page.offsetTop)/page.offsetHeight];
+      };
+      const restore=()=>{
+        const scroller=doc.querySelector('.scrolling-container');
+        const page=doc.querySelectorAll('#pdfViewer .page')[anchor[0]];
+        if(scroller && page) {
+          const target=page.offsetTop+anchor[1]*page.offsetHeight;
+          if(Math.abs(scroller.scrollTop-target)>1) scroller.scrollTop=target;
+        }
+      };
+      const release=()=>{restoring=false;clearTimeout(timer)};
+      doc.addEventListener('scroll',()=>{if(restoring) restore();else remember()},true);
+      for(const name of ['wheel','pointerdown','touchstart','keydown']) doc.addEventListener(name,release,true);
+      let appliedTarget = "";
+      const locate = () => {
+        const marker = root.querySelector('[data-rm-pdf-target]');
+        if (!marker) return;
+        const target = JSON.parse(marker.dataset.rmPdfTarget);
+        const token = JSON.stringify(target.id);
+        const page = doc.getElementById(`canvas_page_${target.page}`)?.closest('.page');
+        if (!page) return;
+        const changed = token !== appliedTarget;
+        const existing = page.querySelector('.rm-highlight');
+        if (!changed && (existing || !target.marks.length)) return;
+        doc.querySelectorAll('.rm-highlight').forEach(mark => mark.remove());
+        const fragment = doc.createDocumentFragment();
+        for (const [x, y, width, height] of target.marks) {
+          const mark = doc.createElement('div');
+          mark.className = 'rm-highlight';
+          Object.assign(mark.style, {
+            left: `${x * 100}%`, top: `${y * 100}%`,
+            width: `${width * 100}%`, height: `${height * 100}%`
+          });
+          fragment.appendChild(mark);
+        }
+        page.appendChild(fragment);
+        if (changed) {
+          release();
+          appliedTarget = token;
+          const scroller = doc.querySelector('.scrolling-container');
+          if (scroller) {
+            const mark = page.querySelector('.rm-highlight');
+            const position = mark
+              ? page.offsetTop + mark.offsetTop - scroller.clientHeight * .35
+              : page.offsetTop;
+            scroller.scrollTop = Math.max(0, position);
+            remember();
+          }
+        }
+      };
+      const targetObserver = new MutationObserver(locate);
+      targetObserver.observe(root, {childList:true, subtree:true, attributes:true,
+                                    attributeFilter:['data-rm-pdf-target']});
+      locate();
+      // Stage the selection inside the form. No Enter, focus or navigation events.
+      const fill=(field,value)=>{
+        const proto=field.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto,'value').set.call(field,value);
+        field.dispatchEvent(new Event('input',{bubbles:true}));
+      };
+      const capture=()=>{
+        const selection=doc.getSelection();
+        if(!selection?.rangeCount || selection.isCollapsed) return;
+        const range=selection.getRangeAt(0);
+        const pageOf=node=>(node.nodeType===1?node:node.parentElement)?.closest('.page');
+        const page=pageOf(range.startContainer);
+        const text=selection.toString().trim();
+        const field=root.querySelector('textarea[aria-label="选取的原文"]');
+        const number=root.querySelector('input[aria-label="摘录所在页"]');
+        if(!root.querySelector(".st-key-rm-reader-toolbar") || !page || !text || !field || !number) return;
+        const index=Array.from(doc.querySelectorAll('#pdfViewer .page')).indexOf(page);
+        if(index<0) return;
+        if(page!==pageOf(range.endContainer)){
+          const toggle=root.querySelector('#rm-hide-review');
+          if(toggle?.checked) toggle.click();
+          number.setCustomValidity('跨页内容请分开摘录');
+          number.reportValidity();
+          number.setCustomValidity('');
+          return;
+        }
+        number.setCustomValidity('');
+        fill(number,String(index+1));
+        fill(field,text);
+        const toggle=root.querySelector('#rm-hide-review');
+        if(toggle?.checked) toggle.click();
+      };
+      doc.addEventListener('mouseup',()=>requestAnimationFrame(capture));
+      doc.addEventListener('keyup',event=>{if(event.shiftKey) capture()});
+      doc.addEventListener('touchend',()=>setTimeout(capture,100));
+      // A panel change can rerender the same component without changing its width.
+      // A different source creates a fresh iframe and follows its own citation.
+      const keepPosition=()=>{
+        if(!anchor) return;
+        restoring=true;
+        clearTimeout(timer);
+        timer=setTimeout(()=>{if(restoring) restore();release()},1600);
+      };
+      const switchPanel=event=>{
+        if(event.target.closest('[data-testid=stButtonGroup], [data-testid=stFormSubmitButton]')) keepPosition();
+      };
+      root.addEventListener('click',switchPanel,true);
+      let width=frame.clientWidth;
+      const observer=new ResizeObserver(()=>{
+        if(width===frame.clientWidth || !frame.isConnected) return;
+        width=frame.clientWidth;
+        keepPosition();
+      });
+      observer.observe(frame);
+      const pageObserver = new MutationObserver(() => {
+        locate();
+        if (restoring) restore();
+      });
+      pageObserver.observe(doc.body,{childList:true,subtree:true});
+      frame.contentWindow.addEventListener('pagehide',()=>{
+        observer.disconnect();
+        targetObserver.disconnect();
+        pageObserver.disconnect();
+        root.removeEventListener('click',switchPanel,true);
+        release();
+      },{once:true});
+    };
+    frame.addEventListener('load',resize);
+    let attempts=0;
+    const retry=()=>{
+      if(!frame.isConnected || ++attempts>100) return;
+      if(frame.contentDocument?.querySelector('#pdfContainer')){
+        resize();
+        return;
+      }
+      requestAnimationFrame(retry);
+    };
+    requestAnimationFrame(retry);
+    resize();
+  };
+  const changes=new MutationObserver(fit);
+  changes.observe(document.body,{childList:true,subtree:true});
+  fit();
+  return () => changes.disconnect();
+}
