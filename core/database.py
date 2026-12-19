@@ -1,30 +1,161 @@
-"""接口约定见 docs/README.md，业务逻辑待实现。"""
+"""本地 SQLite 任务快照。每次操作独立连接，写事务先锁定再读版本。"""
 
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from copy import deepcopy
+from dataclasses import asdict, replace
+import json
 from pathlib import Path
-from core.config import DATA_DIR
-from core.models import Task
+import sqlite3
+
+from core.config import DATA_DIR, ROOT
+from core.models import Approval, Consent, Draft, Evidence, Paper, Task
+from core.validation import record_ids, validate_snapshot
+
+_path = DATA_DIR / "researchmate.sqlite3"
+
+
+@contextmanager
+def _connect(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+    try:
+        with closing(sqlite3.connect(path, timeout=5)) as conn, conn:
+            if write:
+                conn.execute("BEGIN IMMEDIATE")
+            yield conn
+    except sqlite3.Error as exc:
+        raise RuntimeError("无法读写本地数据库，请检查权限或稍后重试。") from exc
 
 
 def init_db(path: Path = DATA_DIR / "researchmate.sqlite3") -> None:
-    """初始化本次运行使用的数据库，重复执行不清空数据。"""
-    raise NotImplementedError("core.database.init_db 尚未实现")
+    """选择本次运行的数据库，重复初始化不覆盖任何记录。"""
+    global _path
+    path = Path(path).resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _connect(path) as conn:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS tasks (
+                task_id TEXT PRIMARY KEY, name TEXT NOT NULL, snapshot TEXT NOT NULL
+            );
+            -- 删除任务时不保留正文，只保留不可重复分配的 ID。
+            CREATE TABLE IF NOT EXISTS used_ids (
+                kind TEXT, identifier TEXT, PRIMARY KEY(kind, identifier)
+            );
+            -- 替换来源后仍记录历史副本，直至最后一个使用者删除任务。
+            CREATE TABLE IF NOT EXISTS uploads (
+                task_id TEXT, path TEXT, PRIMARY KEY(task_id, path)
+            );
+        """)
+    _path = path
 
 
 def list_tasks() -> list[tuple[str, str]]:
-    """列出任务 ID 与名称。"""
-    raise NotImplementedError("core.database.list_tasks 尚未实现")
+    with _connect(_path) as conn:
+        return conn.execute("SELECT task_id, name FROM tasks ORDER BY rowid DESC").fetchall()
+
+
+def decode_task(data: dict) -> Task:
+    fields = data.copy()
+    for key, cls in (("papers", Paper), ("evidence", Evidence),
+                     ("consents", Consent), ("approvals", Approval)):
+        fields[key] = [cls(**item) for item in fields.get(key, [])]
+    fields["drafts"] = [Draft(**{**d, "evidence_ids": tuple(d["evidence_ids"])})
+                        for d in fields.get("drafts", [])]
+    return Task(**fields)
+
+
+def _read(conn: sqlite3.Connection, task_id: str) -> Task:
+    row = conn.execute("SELECT snapshot FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+    if not row:
+        raise KeyError(task_id)
+    try:
+        return decode_task(json.loads(row[0]))
+    except (KeyError, ValueError, TypeError) as exc:
+        raise RuntimeError("任务快照损坏，请从备份恢复。") from exc
 
 
 def load_task(task_id: str) -> Task:
-    """按 ID 读取完整快照，找不到时抛出 KeyError。"""
-    raise NotImplementedError("core.database.load_task 尚未实现")
+    with _connect(_path) as conn:
+        return _read(conn, task_id)
+
+
+def source_path(relative: str) -> Path:
+    """只接受两个项目子目录内的 PDF，拒绝越界和重定向路径。"""
+    name = Path(relative)
+    path = ROOT / name
+    if (name.anchor or ".." in name.parts or name.suffix.lower() != ".pdf"
+            or path.resolve() != path
+            or not (path.is_relative_to(DATA_DIR / "uploads") or
+                    path.is_relative_to(ROOT / "samples" / "papers"))):
+        raise ValueError("PDF 路径必须位于本地上传目录或演示论文目录。")
+    return path
+
+
+def _write(conn: sqlite3.Connection, task: Task, old: Task | None) -> Task:
+    if type(task.revision) is not int or task.revision != (old.revision if old else 0):
+        raise RuntimeError("任务版本冲突，请重新打开任务后再保存。")
+    ids = record_ids(task)
+    saved = validate_snapshot(task, old or Task(task.task_id, task.name, task.mode))
+    saved = replace(saved, revision=task.revision + 1)
+    try:
+        conn.executemany("INSERT INTO used_ids VALUES (?, ?)", ids - (record_ids(old) if old else set()))
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("ID 已被其他任务使用或已停用。") from exc
+    for paper in saved.papers:
+        if paper.pdf_path:
+            path = source_path(paper.pdf_path)
+            if path.is_relative_to(DATA_DIR / "uploads"):
+                conn.execute("INSERT OR IGNORE INTO uploads VALUES (?, ?)",
+                             (task.task_id, path.relative_to(ROOT).as_posix()))
+    conn.execute("""
+        INSERT INTO tasks VALUES (?, ?, ?)
+        ON CONFLICT(task_id) DO UPDATE SET name=excluded.name, snapshot=excluded.snapshot
+    """, (saved.task_id, saved.name, json.dumps(asdict(saved), ensure_ascii=False)))
+    return saved
 
 
 def save_task(task: Task) -> Task:
-    """按 revision 原子保存并返回新版本，拒绝过期写入及回滚已消费授权。"""
-    raise NotImplementedError("core.database.save_task 尚未实现")
+    with _connect(_path, write=True) as conn:
+        try:
+            old = _read(conn, task.task_id)
+        except KeyError:
+            if task.revision != 0:
+                raise
+            old = None
+        return _write(conn, task, old)
+
+
+def update_task(task_id: str, change: Callable[[Task], Task]) -> Task:
+    """在同一写事务中重读、检查、提交。change 不得联网或嵌套保存。"""
+    with _connect(_path, write=True) as conn:
+        old = _read(conn, task_id)
+        updated = change(deepcopy(old))
+        if updated.task_id != task_id:
+            raise ValueError("事务不能切换任务。")
+        return _write(conn, updated, old)
 
 
 def delete_task(task_id: str) -> None:
-    """删除已由用户确认的任务，隔离其他任务。"""
-    raise NotImplementedError("core.database.delete_task 尚未实现")
+    """仅删数据库记录。页面删除请用 task_manager.remove_task。"""
+    _delete(task_id)
+
+
+def _delete(task_id: str) -> list[str]:
+    with _connect(_path, write=True) as conn:
+        if not conn.execute("DELETE FROM tasks WHERE task_id=?", (task_id,)).rowcount:
+            raise KeyError(task_id)
+        paths = [row[0] for row in conn.execute("SELECT path FROM uploads WHERE task_id=?", (task_id,))]
+        conn.execute("DELETE FROM uploads WHERE task_id=?", (task_id,))
+        return paths
+
+
+def delete_with_uploads(task_id: str) -> None:
+    # 先提交删除。清理时再次持有写锁，避免删除其他任务正在使用的文件。
+    candidates = _delete(task_id)
+    with _connect(_path, write=True) as conn:
+        shared = {Path(row[0]) for row in conn.execute("SELECT path FROM uploads")}
+        for relative in candidates:
+            if Path(relative) in shared:
+                continue
+            path = source_path(relative)
+            if path.is_relative_to(DATA_DIR / "uploads"):
+                path.unlink(missing_ok=True)
