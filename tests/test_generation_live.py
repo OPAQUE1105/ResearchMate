@@ -177,6 +177,7 @@ def test_legacy_draft_completes_english_only_on_click(setup_live):
     task = live_ui.manual(task, "原有中文段落", ("e",))
     original = task.drafts[0]
     app = _writing_app()
+    next(w for w in app.selectbox if w.label == "历史草稿").set_value(original.draft_id).run()
     app.button(key=f"writing:{task.task_id}:add:pending").click().run()
     assert next(t for t in app.text_area if t.label == "English").value == ""
     post.assert_not_called()
@@ -200,6 +201,7 @@ def test_missing_english_leaves_existing_draft_intact(setup_live):
     task, _, post = setup_live
     task = live_ui.manual(task, "原有中文段落", ("e",))
     app = _writing_app()
+    next(w for w in app.selectbox if w.label == "历史草稿").set_value(task.drafts[0].draft_id).run()
     post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
         {"claims": [{"claim": "没有英文的响应", "evidence_ids": ["e"]}]})
     _click(app, "补生成英文")
@@ -232,7 +234,8 @@ def test_manual_mode_keeps_evidence_and_unsaved_text_without_network(setup_live)
     app.radio(key=method).set_value("自己写").run()
     assert manual().value == "尚未保存的观点"
     _click(app, "保存为待审核段落")
-    assert manual().value == ""
+    assert not any(t.label == "段落正文" for t in app.text_area)
+    assert next(t.value for t in app.text_area if t.label == "中文") == "尚未保存的观点"
     assert db.load_task(task.task_id).drafts[0].claim == "尚未保存的观点"
     post.assert_not_called()
 
@@ -251,6 +254,8 @@ def test_call_records_remain_off_the_writing_screen(setup_live, bad_data):
     assert not app.dataframe
     assert not any("调用记录" in panel.label for panel in app.expander)
     assert not any("同济大学" in caption.value or "阿里云" in caption.value for caption in app.caption)
+    assert not any(t.value == saved.drafts[0].claim for t in app.text_area)
+    next(w for w in app.selectbox if w.label == "历史草稿").set_value(saved.drafts[0].draft_id).run()
     assert any(t.value == saved.drafts[0].claim for t in app.text_area)
     assert path.read_bytes() == bad_data
     post.assert_called_once()
@@ -541,6 +546,12 @@ def test_switch_saved_draft_handles_stale_display_labels_and_common_prefix(setup
         assert not app.exception and not app.error
         return next(t.value for t in app.text_area if t.label == "中文")
 
+    assert not any(t.label == "中文" for t in app.text_area)
+    app.button(key=f"writing:{task.task_id}:add:e").click().run()
+    assert not any(t.label == "中文" for t in app.text_area)
+    assert db.load_task(task.task_id).drafts == task.drafts
+    post.assert_not_called()
+    assert pick(second.draft_id) == second.claim
     assert pick("已经过期的显示文字", wire=True) == second.claim
     assert pick(old.claim[:65], wire=True) == old.claim
     assert pick(common[:65], wire=True) == old.claim

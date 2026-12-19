@@ -90,6 +90,7 @@ def test_review_page(local_store):
     app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
     assert not any(b.key == "workspace-nav:review" for b in app.button)
     app.button(key="workspace-nav:writing").click().run()
+    next(w for w in app.selectbox if w.label == "历史草稿").set_value(draft.draft_id).run()
     assert app.session_state["workspace_page"] == "写作"
     assert "审核" not in app.segmented_control[0].options
     assert not app.exception
@@ -131,6 +132,7 @@ def test_review_full_pdf_and_unsaved_edits(local_store, monkeypatch):
     app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
     assert not any(b.key == "workspace-nav:review" for b in app.button)
     app.button(key="workspace-nav:writing").click().run()
+    next(w for w in app.selectbox if w.label == "历史草稿").set_value(draft.draft_id).run()
     next(b for b in app.button if b.key and ":locate:cited:" in b.key).click().run()
     assert app.session_state["workspace_page"] == "写作"
     assert not app.exception
@@ -189,6 +191,7 @@ def test_task_library_read_review_export(local_store):
     assert app.session_state["workspace_page"] == "文献与摘录"
     assert not {"review", "审核", "导出"} & set(app.segmented_control[0].options)
     app.button(key="workspace-nav:writing").click().run()
+    next(w for w in app.selectbox if w.label == "历史草稿").set_value(task.drafts[-1].draft_id).run()
     assert app.session_state["workspace_page"] == "写作"
     next(b for b in app.button if b.key and ":locate:cited:" in b.key).click().run()
     assert app.session_state["workspace_page"] == "写作"

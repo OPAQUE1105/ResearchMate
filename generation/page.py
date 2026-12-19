@@ -166,16 +166,17 @@ def _reference_list(st, task, key, refs, evidence, papers, label):
         st.caption("从左边找到原文，再点「加入本段引用」。")
         return
     notes = annotations.evidence_notes(task)
-    for ref in refs:
-        with st.container(border=True):
-            st.caption(label(ref))
-            st.text(evidence[ref].text)
-            source, remove = st.columns(2)
-            with source:
-                _source_button(st, key, ref, evidence, papers, "cited")
-            remove.button("移除引用", key=f"{key}:remove:{ref}",
-                          on_click=_set_reference, args=(st, key, ref, False))
-            notes_ui.editor(task.task_id, ref, notes, surface="writing")
+    with st.container(height=280, border=True, key="writing-reference-list"):
+        for ref in refs:
+            with st.container(border=True):
+                st.caption(label(ref))
+                st.text(evidence[ref].text)
+                source, remove = st.columns(2)
+                with source:
+                    _source_button(st, key, ref, evidence, papers, "cited")
+                remove.button("移除引用", key=f"{key}:remove:{ref}",
+                              on_click=_set_reference, args=(st, key, ref, False))
+                notes_ui.editor(task.task_id, ref, notes, surface="writing")
 
 
 def _generate_workspace(st, task, key, ids, intent, saved):
@@ -183,8 +184,6 @@ def _generate_workspace(st, task, key, ids, intent, saved):
         live_ui.discard_preview(task)
         current = st.session_state.get(key + ":active-draft")
         more = "，如继续已有草稿，也会发送该草稿和修改要求" if current else ""
-        st.caption(f"点击生成会向 AI 发送写作意图、本段引用的原文和少量相关背景{more}。"
-                       "不发送整篇论文。")
         if st.button("生成草稿", type="primary", width="stretch",
                      disabled=not (intent.strip() and ids), key=key + ":generate"):
             with st.spinner("正在根据论文撰写…"):
@@ -203,6 +202,8 @@ def _generate_workspace(st, task, key, ids, intent, saved):
             result = next(d for d in updated.drafts if d.draft_id == active)
             st.session_state[key + ":sync-refs"] = result.evidence_ids
             saved("草稿已生成。")
+        st.caption(f"点击生成会向 AI 发送写作意图、本段引用的原文和少量相关背景{more}。"
+                       "不发送整篇论文。")
     except (ValueError, RuntimeError, PermissionError) as exc:
         st.warning(str(exc))
 
@@ -271,10 +272,6 @@ def _writing_source(st, task, key, ref):
 def _history_picker(st, task, key, evidence):
     active = st.session_state.get(key + ":active-draft")
     options = {d.draft_id: d for d in task.drafts}
-    if key + ":active-draft" not in st.session_state:
-        active = task.drafts[-1].draft_id if task.drafts else None
-        st.session_state[key + ":active-draft"] = active
-
     choice_key = key + ":draft-choice"
     labels = {ref: f"{number}. {' '.join(draft.claim.split())[:65]}"
               for number, (ref, draft) in enumerate(options.items(), 1)}
@@ -282,6 +279,10 @@ def _history_picker(st, task, key, evidence):
     def open_saved():
         ref = st.session_state.get(choice_key)
         if ref is None:
+            st.session_state[key + ":active-draft"] = None
+            st.session_state[key + ":selected"] = []
+            st.session_state[key + ":intent-memory"] = ""
+            st.session_state[key + ":intent"] = ""
             return
         if ref not in options:
             # An older open tab can submit the display label instead of the ID.
@@ -307,19 +308,17 @@ def _history_picker(st, task, key, evidence):
             st.session_state[choice_key] = active if active in options else None
         choices = [None, *options]
         st.selectbox("历史草稿", choices, index=choices.index(active) if active in choices else 0,
-                     format_func=lambda ref: labels.get(ref, "打开以前保存的段落" if ref is None else str(ref)),
+                     format_func=lambda ref: labels.get(ref, "新段落（空白）" if ref is None else str(ref)),
                      key=choice_key, on_change=open_saved)
 
 
 def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
-    st.subheader("当前段落")
     active = st.session_state.get(key + ":active-draft")
     options = {d.draft_id: d for d in task.drafts}
-    selected_refs = _selected_evidence(st, key, evidence, papers)
     if active not in options:
-        st.info("填写写作意图并选择证据，生成的段落将在这里显示。"
-                if ai else "你保存的段落会显示在这里。")
         return
+    st.subheader("当前段落")
+    selected_refs = _selected_evidence(st, key, evidence, papers)
     draft = options[active]
     status = {"pending": "待确认", "approved": "已确认", "rejected": "不采用"}[draft.status]
     valid_refs = tuple(ref for ref, item in evidence.items()
@@ -468,9 +467,7 @@ def render(task_id: str) -> None:
         st.rerun()
 
     if real:
-        if key + ":active-draft" not in st.session_state and task.drafts:
-            st.session_state[key + ":active-draft"] = task.drafts[-1].draft_id
-            st.session_state[key + ":sync-refs"] = task.drafts[-1].evidence_ids
+        st.session_state.setdefault(key + ":active-draft", None)
         if not st.session_state.get(key + ":single-reference-list"):
             st.session_state[key + ":single-reference-list"] = True
             active = st.session_state.get(key + ":active-draft")
@@ -486,6 +483,7 @@ def render(task_id: str) -> None:
             method = st.radio("撰写方式", ["AI 写", "自己写"], horizontal=True, key=key + ":method")
             ai = method == "AI 写"
             intent = _writing_intent(st, key, current) if ai else ""
+            writing_actions = st.container()
         with left, st.container(border=True):
             if source_ref := st.session_state.get(key + ":source"):
                 _writing_source(st, task, key, source_ref)
@@ -494,13 +492,17 @@ def render(task_id: str) -> None:
         ids = _selected_evidence(st, key, evidence, papers)
         # Searching can create a request record and advance the task revision.
         task = db.load_task(task_id)
+        with writing_actions:
+            if ai:
+                _generate_workspace(st, task, key, ids, intent, saved)
+            elif st.session_state.get(key + ":active-draft") in {d.draft_id for d in task.drafts}:
+                _paragraph_workspace(st, task, key, evidence, papers, saved, ai=False)
+            else:
+                _manual_workspace(st, task, key, ids, saved)
         with right:
             _reference_list(st, task, key, ids, evidence, papers, label)
             if ai:
-                _generate_workspace(st, task, key, ids, intent, saved)
-            else:
-                _manual_workspace(st, task, key, ids, saved)
-            _paragraph_workspace(st, task, key, evidence, papers, saved, ai=ai)
+                _paragraph_workspace(st, task, key, evidence, papers, saved, ai=True)
         return
 
     with left, st.container(border=True):
