@@ -144,6 +144,10 @@ def test_writing_dialogue_retains_evidence_and_new_chat_clears(setup_live):
     _click(app, "生成草稿")
     initial = db.load_task(task.task_id).drafts[0]
     app.checkbox(key=f"writing:{task.task_id}:pick:e2").check().run()
+    pending = next(panel for panel in app.expander if panel.label == "已选但未引用（1 条）")
+    assert [item.value for item in pending.text] == ["Other text"]
+    assert db.load_task(task.task_id).drafts[0].evidence_ids == ("e",)
+    post.assert_called_once()
     post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
         {"claims": [{"claim": "修改后的中文", "english": "Revised English.", "evidence_ids": ["e", "e2"]}]})
     app.chat_input[0].set_value("结合新增证据扩写").run()
@@ -155,12 +159,49 @@ def test_writing_dialogue_retains_evidence_and_new_chat_clears(setup_live):
     assert "Other text" in post.call_args.kwargs["json"]["messages"][0]["content"]
     assert "Test result." in post.call_args.kwargs["json"]["messages"][0]["content"]
     assert any(t.value == "Revised English." for t in app.text_area)
+    assert not any(panel.label.startswith("已选但未引用") for panel in app.expander)
     _click(app, "新建对话")
     assert app.text_area(key=f"writing:{task.task_id}:intent").value == ""
     assert not any(c.value for c in app.checkbox)
     assert not app.chat_input
     assert db.load_task(task.task_id).drafts == [changed]
     assert post.call_count == 2
+
+
+def test_legacy_draft_completes_english_only_on_click(setup_live):
+    task, _, post = setup_live
+    task.evidence.append(Evidence("pending", "p", 1, None, "Not used in this paragraph", "abstract"))
+    task = db.save_task(task)
+    task = live_ui.manual(task, "原有中文段落", ("e",))
+    original = task.drafts[0]
+    app = _writing_app()
+    app.checkbox(key=f"writing:{task.task_id}:pick:pending").check().run()
+    assert next(t for t in app.text_area if t.label == "English").value == ""
+    post.assert_not_called()
+
+    post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
+        {"claims": [{"claim": "不能覆盖原中文", "english": "Existing Chinese paragraph.", "evidence_ids": ["e"]}]})
+    _click(app, "补生成英文")
+    changed = db.load_task(task.task_id).drafts[0]
+    assert changed == replace(original, english="Existing Chinese paragraph.", version=2)
+    assert next(t for t in app.text_area if t.label == "English").value == "Existing Chinese paragraph."
+    assert not any(button.label == "补生成英文" for button in app.button)
+    assert next(panel for panel in app.expander if panel.label == "已选但未引用（1 条）")
+    prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert "原有中文段落" in prompt and "Not used in this paragraph" not in prompt
+    post.assert_called_once()
+
+
+def test_missing_english_leaves_existing_draft_intact(setup_live):
+    task, _, post = setup_live
+    task = live_ui.manual(task, "原有中文段落", ("e",))
+    app = _writing_app()
+    post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
+        {"claims": [{"claim": "没有英文的响应", "evidence_ids": ["e"]}]})
+    _click(app, "补生成英文")
+    assert any("未返回完整的中英文" in warning.value for warning in app.warning)
+    assert db.load_task(task.task_id).drafts == task.drafts
+    post.assert_called_once()
 
 
 def test_manual_text_survives_authorization_until_saved(setup_live):

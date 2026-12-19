@@ -1,6 +1,7 @@
 """读取 B 保存的证据，按 A 的任务版本保存生成结果与编辑。"""
 import json
 from dataclasses import asdict, replace
+from functools import partial
 
 from core import database as db, rehearsal
 from core.navigation import navigate, review_button
@@ -31,7 +32,7 @@ def save_changes(task: Task, edits: dict[str, str]) -> Task:
     return replace(task, drafts=drafts, approvals=approvals)
 
 
-def _save_generated(task, request, *, revision_of=None):
+def _save_generated(task, request, *, revision_of=None, english_only=False):
     for ref in request.evidence_ids:
         resolve_evidence(task, ref)
     result = generate(request)
@@ -54,7 +55,12 @@ def _save_generated(task, request, *, revision_of=None):
             current = next((d for d in task.drafts if d.draft_id == revision_of.draft_id), None)
             if current != revision_of:
                 raise RuntimeError("草稿已在其他窗口修改，请重新打开。")
-            paragraph = replace(paragraph, draft_id=current.draft_id, version=current.version + 1)
+            if english_only:
+                # Translate the recorded paragraph without rewriting its Chinese or citation history.
+                paragraph = replace(current, english=paragraph.english, version=current.version + 1,
+                                    status="pending")
+            else:
+                paragraph = replace(paragraph, draft_id=current.draft_id, version=current.version + 1)
             return db.save_task(replace(task,
                 drafts=[paragraph if d.draft_id == current.draft_id else d for d in task.drafts],
                 approvals=[a for a in task.approvals if a.draft_id not in (None, current.draft_id)]))
@@ -200,6 +206,23 @@ def _intent_workspace(st, task, key, current, evidence, papers, label, saved):
 
 
 
+def _selected_evidence(st, key, evidence, papers):
+    selected = set(st.session_state.get(key + ":selected", []))
+    return tuple(ref for ref, item in evidence.items()
+                 if ref in selected and item.paper_id in papers
+                 and item.paper_version == papers[item.paper_id].version)
+
+
+def _pending_evidence(st, ids, label, evidence):
+    if not ids:
+        return
+    with st.expander(f"已选但未引用（{len(ids)} 条）", expanded=True):
+        st.caption("这些证据尚未用于当前草稿；下次生成或发送修改要求时会一并考虑。")
+        for ref in ids:
+            st.caption(label(ref))
+            st.text(evidence[ref].text)
+
+
 def _paragraph_workspace(st, task, key, label, evidence, papers, saved):
     st.subheader("写作草稿")
     active = st.session_state.get(key + ":active-draft")
@@ -225,22 +248,46 @@ def _paragraph_workspace(st, task, key, label, evidence, papers, saved):
         st.selectbox("历史草稿", choices, index=choices.index(active) if active in choices else 0,
                      format_func=lambda ref: options[ref].claim[:65] if ref else "选择历史草稿",
                      key=key + ":draft-choice", on_change=open_saved)
+    selected_refs = _selected_evidence(st, key, evidence, papers)
     if active not in options:
         st.info("填写写作意图并选择证据，生成的段落将在这里显示。")
+        _pending_evidence(st, selected_refs, label, evidence)
         return
     draft = options[active]
-    stale = any(ref not in evidence or evidence[ref].paper_version != papers[evidence[ref].paper_id].version
+    stale = any(ref not in evidence or evidence[ref].paper_id not in papers
+                or evidence[ref].paper_version != papers[evidence[ref].paper_id].version
                 for ref in draft.evidence_ids)
+    pending_refs = tuple(ref for ref in selected_refs if ref not in draft.evidence_ids)
     with st.container(border=True):
         text = st.text_area("中文", value=draft.claim, height=190,
                            key=f"{key}:{draft.draft_id}:{draft.version}", disabled=stale)
         english = st.text_area("English", value=draft.english, height=190,
-                               key=f"{key}:{draft.draft_id}:{draft.version}:en", disabled=stale)
+                               key=f"{key}:{draft.draft_id}:{draft.version}:en", disabled=stale,
+                               placeholder="这份草稿尚无英文，可手动填写或补生成英文。")
+        changed = (text.strip(), english.strip()) != (draft.claim, draft.english)
+        if not draft.english:
+            st.caption(f"补生成只向 {live.provider_label()} 发送已保存的中文、原已引用的证据和对应论文全文，"
+                       "保留中文及其引用。新选证据需通过生成或对话修改加入。")
+            if st.button("补生成英文", key=f"{key}:complete-en:{draft.draft_id}",
+                         disabled=stale or changed or not draft.evidence_ids):
+                instruction = ("只为以下已保存的中文段落补写对应的一段英文。忠实翻译，不增加、删改或推断事实，"
+                               "保留原有引用的语义。JSON 的 claim 填原中文，english 填完整英文段落。原文："
+                               + json.dumps(draft.claim, ensure_ascii=False))
+                try:
+                    with st.spinner("正在补生成英文…"):
+                        live_ui.submit_writing(task, draft.evidence_ids, instruction,
+                                               partial(_save_generated, english_only=True), draft=draft)
+                    saved("英文段落已补生成，草稿需重新审核。")
+                except (ValueError, RuntimeError, PermissionError) as error:
+                    st.warning(str(error))
         with st.expander(f"参考证据（{len(draft.evidence_ids)} 条）"):
             for ref in draft.evidence_ids:
+                if ref not in evidence or evidence[ref].paper_id not in papers:
+                    st.caption("此条证据已不可用。")
+                    continue
                 st.caption(label(ref))
                 st.text(evidence[ref].text)
-        changed = (text.strip(), english.strip()) != (draft.claim, draft.english)
+        _pending_evidence(st, pending_refs, label, evidence)
         actions, review_col = st.columns(2)
         if actions.button("保存修改", disabled=not changed or stale):
             try:
@@ -269,8 +316,7 @@ def _paragraph_workspace(st, task, key, label, evidence, papers, saved):
     st.caption(f"发送修改要求时，{live.provider_label()} 将结合当前正文、相关论文全文和证据继续调整。")
     prompt = st.chat_input("例如：缩短到 200 字，突出方法差异", key=f"{key}:chat:{draft.draft_id}", max_chars=2000)
     if prompt:
-        selected = set(st.session_state.get(key + ":selected", []))
-        refs = tuple(ref for ref in evidence if ref in selected and evidence[ref].paper_version == papers[evidence[ref].paper_id].version)
+        refs = selected_refs
         original_intent = st.session_state.get(key + ":intent-memory", "")
         instruction = ("延续以下写作任务，根据最新修改要求重写当前完整段落，只输出修改后的段落。"
                        f"原写作意图：{original_intent}；此前修改要求：{json.dumps(history, ensure_ascii=False)}；"
