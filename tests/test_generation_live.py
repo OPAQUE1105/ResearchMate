@@ -659,3 +659,40 @@ def test_revision_after_refresh_continues_saved_paragraph_and_context(setup_live
     only, = db.load_task(task.task_id).drafts
     assert only.draft_id == first.draft_id and only.version == first.version + 2
     assert db.writing_context(task.task_id, only.draft_id) == (original, ["加一个限制条件", "把最后一句缩短"])
+
+
+def test_new_paragraph_from_history_accepts_first_generate_click_and_continues(setup_live):
+    task, _, post = setup_live
+    task = live_ui.manual(task, "之前已保存的段落", ("e",))
+    old, = task.drafts
+    app = _writing_app()
+    history = lambda: next(w for w in app.selectbox if w.label == "历史草稿")
+    history().set_value(old.draft_id).run()
+    assert any(t.label == "修改要求" for t in app.text_area)
+
+    # Send the literal display label, as the browser does.
+    states = app._tree.get_widget_states()
+    next(w for w in states.widgets if w.id == history().id).string_value = "新段落（空白）"
+    app._run(states)
+    assert not app.exception and not app.error
+    intent = lambda: app.text_area(key=f"writing:{task.task_id}:intent")
+    assert intent().value == ""
+    assert not any(t.label == "修改要求" for t in app.text_area)
+    app.button(key=f"writing:{task.task_id}:add:e").click().run()
+
+    _click(app, "生成草稿")
+    post.assert_not_called()
+    assert any("先填一句" in message.value for message in app.info)
+    intent().set_value("新的方法介绍")
+    _click(app, "生成草稿")
+    old_after, new = db.load_task(task.task_id).drafts
+    assert old_after == old and new.draft_id != old.draft_id
+    assert history().value == new.draft_id
+    assert not any(b.label == "生成草稿" for b in app.button)
+    next(t for t in app.text_area if t.label == "修改要求").set_value("补一句局限")
+    _click(app, "发送修改要求")
+    prior, revised = db.load_task(task.task_id).drafts
+    assert prior == old
+    assert revised.draft_id == new.draft_id and revised.version == new.version + 1
+    assert db.writing_context(task.task_id, new.draft_id) == ("新的方法介绍", ["补一句局限"])
+    assert post.call_count == 2

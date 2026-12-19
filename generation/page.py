@@ -83,20 +83,26 @@ def _manual_suggestion(task, ids):
     return rehearsal.suggested_claim(task, ids)
 
 
+_NEW_PARAGRAPH = "__new_paragraph__"
+
+
+def _reset_paragraph(st, key):
+    for suffix in (":intent", ":intent-memory", ":search", ":search:q", ":selected",
+                   ":sync-refs", ":source", ":notice"):
+        st.session_state.pop(key + suffix, None)
+    for entry in list(st.session_state):
+        if isinstance(entry, str) and entry.startswith(key + ":manual:"):
+            st.session_state.pop(entry, None)
+    st.session_state[key + ":active-draft"] = None
+    st.session_state[key + ":draft-choice"] = _NEW_PARAGRAPH
+
+
 def _writing_intent(st, key, *, editing):
-    header, new_chat = st.columns([2, 1])
+    header, new_chat = st.columns([3, 1.5])
     if not editing:
         header.subheader("写作意图")
-
-    def reset_conversation():
-        for suffix in (":intent", ":intent-memory", ":search", ":search:q", ":selected", ":sync-refs", ":draft-choice"):
-            st.session_state.pop(key + suffix, None)
-        for entry in list(st.session_state):
-            if isinstance(entry, str) and entry.startswith(key + ":manual:"):
-                st.session_state.pop(entry, None)
-        st.session_state[key + ":active-draft"] = None
-
-    new_chat.button("新建对话", icon=":material/add:", width="stretch", on_click=reset_conversation)
+    new_chat.button("新建对话", icon=":material/add:", width="stretch",
+                    on_click=_reset_paragraph, args=(st, key))
     if editing:
         return st.session_state.get(key + ":intent-memory", "")
     intent_key = key + ":intent"
@@ -188,7 +194,10 @@ def _generate_workspace(st, task, key, ids, intent, saved):
     try:
         live_ui.discard_preview(task)
         if st.button("生成草稿", type="primary", width="stretch",
-                     disabled=not (intent.strip() and ids), key=key + ":generate"):
+                     disabled=not ids, key=key + ":generate"):
+            if not intent.strip():
+                st.info("先填一句这段想写什么。")
+                return
             with st.spinner("正在根据论文撰写…"):
                 updated = live_ui.submit_writing(task, ids, intent.strip(),
                     partial(_save_generated, writing_context=(intent.strip(), [])))
@@ -272,11 +281,8 @@ def _history_picker(st, task, key, evidence):
 
     def open_saved():
         ref = st.session_state.get(choice_key)
-        if ref is None:
-            st.session_state[key + ":active-draft"] = None
-            st.session_state[key + ":selected"] = []
-            st.session_state[key + ":intent-memory"] = ""
-            st.session_state[key + ":intent"] = ""
+        if ref in (None, _NEW_PARAGRAPH, "新段落（空白）"):
+            _reset_paragraph(st, key)
             return
         if ref not in options:
             # An older open tab can submit the display label instead of the ID.
@@ -285,7 +291,7 @@ def _history_picker(st, task, key, evidence):
                        if ref in (labels[draft_id], draft.claim[:65])]
             if len(matches) != 1:
                 current = st.session_state.get(key + ":active-draft")
-                st.session_state[choice_key] = current if current in options else None
+                st.session_state[choice_key] = current if current in options else _NEW_PARAGRAPH
                 return
             ref = matches[0]
             st.session_state[choice_key] = ref
@@ -298,11 +304,12 @@ def _history_picker(st, task, key, evidence):
         st.session_state[key + ":intent"] = original
 
     if options:
-        if st.session_state.get(choice_key) is not None and st.session_state[choice_key] not in options:
-            st.session_state[choice_key] = active if active in options else None
-        choices = [None, *options]
-        st.selectbox("历史草稿", choices, index=choices.index(active) if active in choices else 0,
-                     format_func=lambda ref: labels.get(ref, "新段落（空白）" if ref is None else str(ref)),
+        choices = [_NEW_PARAGRAPH, *options]
+        wanted = active if active in options else _NEW_PARAGRAPH
+        if choice_key not in st.session_state or st.session_state[choice_key] not in choices:
+            st.session_state[choice_key] = wanted
+        st.selectbox("历史草稿", choices,
+                     format_func=lambda ref: labels.get(ref, "新段落（空白）" if ref == _NEW_PARAGRAPH else str(ref)),
                      key=choice_key, on_change=open_saved)
 
 
