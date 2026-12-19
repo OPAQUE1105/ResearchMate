@@ -147,7 +147,7 @@ if user_confirmed_export:
 
 ### [generation/prompts.py](../generation/prompts.py)
 
-- `build_request(task: Task, kind: Kind, evidence_ids: tuple[str, ...], *, model: str, endpoint: str, max_tokens: int = 2048, intent: str = "") -> GenerationRequest`　生成新请求 ID 与完整预览，仅使用本任务所选证据。
+- `build_request(task: Task, kind: Kind, evidence_ids: tuple[str, ...], *, model: str, endpoint: str, max_tokens: int = 2048, intent: str = "", include_context: bool = True) -> GenerationRequest`　生成新请求 ID 与完整预览。勾选的原文摘录是唯一可引用证据；真实模式的意图写作可附少量本机选出的 PDF 背景，不包含全文。
 
 ### [generation/qwen_client.py](../generation/qwen_client.py)
 

@@ -51,10 +51,11 @@ def discard_preview(task):
     st.session_state.pop(key)
 
 
-def submit_writing(task, ids, intent, save_generated, *, draft=None):
+def submit_writing(task, ids, intent, save_generated, *, draft=None, include_context=True):
     """The visible Generate/Send action authorizes exactly one disclosed request."""
     model, endpoint = live.configuration()
-    request = build_request(task, "synthesis", ids, model=model, endpoint=endpoint, intent=intent)
+    request = build_request(task, "synthesis", ids, model=model, endpoint=endpoint, intent=intent,
+                            include_context=include_context)
     consent.preview_request(request)
     consent.decide_consent(request, allow=True)
     return save_generated(task, request, revision_of=draft)

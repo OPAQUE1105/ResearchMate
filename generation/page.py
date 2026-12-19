@@ -177,7 +177,8 @@ def _generate_workspace(st, task, key, ids, intent, saved):
         provider = live.provider_label()
         current = st.session_state.get(key + ":active-draft")
         more = "，如继续已有草稿，也会发送该草稿和修改要求" if current else ""
-        st.caption(f"点击生成会向 {provider} 发送写作意图和勾选的原文证据{more}。不发送论文全文。")
+        st.caption(f"点击生成会向 {provider} 发送写作意图、勾选的原文证据和少量相关背景{more}。"
+                       "仅勾选的证据可引用，不发送整篇论文。")
         if st.button("生成草稿", type="primary", width="stretch",
                      disabled=not (intent.strip() and ids), key=key + ":generate"):
             with st.spinner("正在根据论文撰写…"):
@@ -343,7 +344,8 @@ def _paragraph_workspace(st, task, key, label, evidence, papers, saved, *, ai):
                 try:
                     with st.spinner("正在补生成英文…"):
                         live_ui.submit_writing(task, draft.evidence_ids, instruction,
-                                               partial(_save_generated, english_only=True), draft=draft)
+                                               partial(_save_generated, english_only=True), draft=draft,
+                                               include_context=False)
                     saved("英文段落已补生成，草稿需重新审核。")
                 except (ValueError, RuntimeError, PermissionError) as error:
                     st.warning(str(error))
@@ -383,7 +385,7 @@ def _paragraph_workspace(st, task, key, label, evidence, papers, saved, *, ai):
             st.write(message)
         with st.chat_message("assistant"):
             st.caption("已更新上方草稿")
-    st.caption(f"发送修改要求时，{live.provider_label()} 会使用当前草稿、修改要求和勾选的证据，不发送论文全文。")
+    st.caption(f"发送修改要求时，{live.provider_label()} 会收到当前草稿、修改要求、勾选证据和少量相关背景；不发送整篇论文。")
     prompt = st.chat_input("例如：缩短到 200 字，突出方法差异", key=f"{key}:chat:{draft.draft_id}", max_chars=2000)
     if prompt:
         refs = selected_refs
