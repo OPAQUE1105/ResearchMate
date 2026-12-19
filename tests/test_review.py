@@ -88,7 +88,10 @@ def test_review_page(local_store):
     draft = approval.create_manual_draft(task, "待审核观点", ("e",))
     db.save_task(replace(task, drafts=[draft]))
     app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+    assert not any(b.key == "workspace-nav:review" for b in app.button)
+    app.button(key="workspace-nav:writing").click().run()
     app.button(key="workspace-nav:review").click().run()
+    assert app.session_state["workspace_page"] == "写作"
     assert not app.exception
     next(b for b in app.button if b.label == "批准当前版本").click().run()
     app.get("segmented_control")[0].set_value("export").run()
@@ -122,7 +125,10 @@ def test_review_full_pdf_and_unsaved_edits(local_store, monkeypatch):
     calls = []
     monkeypatch.setattr(review_page, "pdf_viewer", lambda pdf, **options: calls.append((pdf, options)))
     app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+    assert not any(b.key == "workspace-nav:review" for b in app.button)
+    app.button(key="workspace-nav:writing").click().run()
     app.button(key="workspace-nav:review").click().run()
+    assert app.session_state["workspace_page"] == "写作"
     assert not app.exception
     pdf, options = calls[-1]
     with pymupdf.open(stream=pdf, filetype="pdf") as document:
@@ -161,10 +167,12 @@ def test_task_library_read_review_export(local_store):
     task = create_task("核对当前论文", mode="live")
     for title in ("Alpha", "Beta"):
         with pymupdf.open() as pdf:
+            if title == "Beta":
+                pdf.new_page()
             pdf.new_page().insert_text((72, 72), title)
             paper = import_pdf_bytes(task, Metadata(title, "Li"), pdf.tobytes())
         task.papers.append(paper)
-        item = create_evidence(task, paper.paper_id, 1, title)
+        item = create_evidence(task, paper.paper_id, 2 if title == "Beta" else 1, title)
         task.evidence.append(item)
         task.drafts.append(approval.create_manual_draft(task, title, (item.evidence_id,)))
     db.save_task(task)
@@ -175,8 +183,17 @@ def test_task_library_read_review_export(local_store):
         assert not app.exception and not app.error
 
     click("整理文献")
-    app.button(key=f"literature:{task.task_id}:read:{paper.paper_id}").click().run()
-    app.segmented_control[0].set_value("review").run()
+    assert app.session_state["workspace_page"] == "文献与摘录"
+    assert not {"review", "审核", "导出"} & set(app.segmented_control[0].options)
+    app.button(key="workspace-nav:writing").click().run()
+    assert app.session_state["workspace_page"] == "写作"
+    next(b for b in app.button if b.key and ":locate:cited:" in b.key).click().run()
+    assert app.session_state["workspace_page"] == "写作"
+    assert any("data-rm-pdf-target" in node.value for node in app.html)
+    assert any("Beta · 第 2 页" in node.value for node in app.caption)
+    assert app.segmented_control[0].value == "write"
+    click("返回证据列表")
+    app.button(key="workspace-nav:review").click().run()
     assert app.text_area[0].value == "Beta"
     click("批准当前版本")
     app.segmented_control[0].set_value("export").run()

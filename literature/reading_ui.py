@@ -31,8 +31,9 @@ def _assistant(task, kind, value, key, label):
         st.error(str(exc))
 
 
-def search_box(task, key, *, placeholder, label="搜索", initial=""):
+def search_box(task, key, *, placeholder, label="搜索", initial="", assist=True):
     """One explicit search action, with local results even when AI is unavailable."""
+    assisted = assist and task.mode == "live"
     saved = st.session_state.get(key, ("", [], ""))
     with st.form(key + ":form", border=False):
         field, action = st.columns([3, 1.2], vertical_alignment="bottom")
@@ -40,13 +41,13 @@ def search_box(task, key, *, placeholder, label="搜索", initial=""):
                                  max_chars=500, key=key + ":q").strip()
         submitted = action.form_submit_button("搜索", icon=":material/search:",
                                               type="primary", width="stretch")
-        if task.mode == "live":
+        if assisted:
             st.caption(f"AI 辅助搜索 · 搜索词发送至{live.provider_label()}，论文和摘录在本机检索。")
 
     if submitted:
         terms = reading.local_terms(query)
         notice = ""
-        if query and task.mode == "live":
+        if query and assisted:
             try:
                 req = reading.request_for(task, "search", query)
                 consent.preview_request(req)

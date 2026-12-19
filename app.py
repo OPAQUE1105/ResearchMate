@@ -11,9 +11,8 @@ from core.navigation import navigate
 
 _NAVIGATION = {
     "任务管理": ("tasks", ":material/folder_open:"),
-    "文献与审核": ("sources", ":material/library_books:"),
-    "全部摘录": ("excerpts", ":material/format_quote:"),
-    "AI 写作": ("writing", ":material/edit_note:"),
+    "文献与摘录": ("sources", ":material/library_books:"),
+    "写作": ("writing", ":material/edit_note:"),
     "模型设置": ("settings", ":material/settings:"),
 }
 
@@ -48,14 +47,23 @@ def _workspace() -> None:
         format_func=lambda key: f"{options[key]} · {key[:6]}" if name_counts[options[key]] > 1 else options[key],
     )
     task = database.load_task(task_id)
-    pages = {"任务管理": tasks.render, "文献与审核": papers.render,
-             "全部摘录": papers.excerpts,
-             "AI 写作": writing.render, "模型设置": settings_page.render}
+    pages = {"任务管理": tasks.render, "文献与摘录": papers.render,
+             "写作": writing.render, "模型设置": settings_page.render}
     mode = "模拟模式" if task.mode == "mock" else "真实模式"
     st.sidebar.caption(f"{mode} · 已保存到本机")
     st.sidebar.caption("工作区")
     selected = st.session_state.setdefault("workspace_page", "任务管理")
-    if selected not in pages:
+    if selected == "AI 写作":
+        navigate("写作")
+        selected = st.session_state.workspace_page
+    elif selected == "全部摘录":
+        navigate("全部摘录")
+        selected = st.session_state.workspace_page
+    elif selected == "文献与审核":
+        previous = st.session_state.get(f"literature:{task_id}:view", "文献库")
+        navigate(previous if previous in ("文献库", "证据阅读", "review", "export") else "文献库")
+        selected = st.session_state.workspace_page
+    elif selected not in pages:
         selected = st.session_state.workspace_page = "任务管理"
     for label, (route, icon) in _NAVIGATION.items():
         st.sidebar.button(
@@ -64,12 +72,12 @@ def _workspace() -> None:
             key=f"workspace-nav:{route}",
             on_click=navigate, args=("文献库" if route == "sources" else label,),
         )
-    if selected not in ("任务管理", "全部摘录", "模型设置"):
+    if selected not in ("任务管理", "模型设置"):
         try:
             task_manager.open_task(task_id)
         except ValueError as exc:
             st.warning(str(exc))
-            if selected != "文献与审核":
+            if selected != "文献与摘录":
                 return
     pages[selected](task_id)
 

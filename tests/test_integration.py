@@ -189,6 +189,7 @@ def test_uploaded_pdf_to_word_across_browser_sessions(local_store):
 
     reopened = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
     assert reopened.session_state["current_task"] == task_id
+    reopened.button(key="workspace-nav:writing").click().run()
     reopened.button(key="workspace-nav:review").click().run()
     assert not reopened.get("download_button")
     assert reopened.text_area[0].value == "第二页包含一条测试句。"

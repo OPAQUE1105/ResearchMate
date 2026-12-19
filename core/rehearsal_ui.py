@@ -8,7 +8,7 @@ from literature.evidence import resolve_evidence
 
 def write(task_id: str) -> None:
     task = db.load_task(task_id)
-    st.title("AI 写作")
+    st.title("写作")
     st.caption("离线彩排使用预写的模拟稿或手动输入，不调用模型。")
     versions = {p.paper_id: p.version for p in task.papers}
     choices = {e.evidence_id: e.text for e in task.evidence if e.paper_version == versions[e.paper_id]}

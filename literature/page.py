@@ -8,7 +8,7 @@ import unicodedata
 
 import streamlit as st
 
-from core import database, rehearsal_ui
+from core import database
 from review import page as review
 from core.navigation import navigate
 from core.models import Evidence, Overview, Paper, Task
@@ -43,7 +43,7 @@ def _open_excerpt(task, item):
         st.session_state[f"{key}:paper"] = item.paper_id
         st.session_state[f"{key}:tool"] = "整篇大意"
         st.session_state["next_task"] = task.task_id
-        st.session_state["workspace_page"] = "文献与审核"
+        st.session_state["workspace_page"] = "文献与摘录"
         st.session_state[f"{key}:view"] = _READER
         return
     st.session_state[f"{key}:tool"] = "原句摘录"
@@ -54,13 +54,13 @@ def _open_excerpt(task, item):
         st.session_state.pop(f"{key}:notice")
         return
     st.session_state["next_task"] = task.task_id
-    st.session_state["workspace_page"] = "文献与审核"
+    st.session_state["workspace_page"] = "文献与摘录"
     st.session_state[f"{key}:view"] = _READER
 
 
 def excerpts(task_id: str) -> None:
     st.html(_STYLES)
-    st.title("全部摘录")
+    st.title("摘录库")
     tasks = dict(database.list_tasks())
     left, middle, category = st.columns([1, 1.4, 1.4])
     scope = left.selectbox("任务范围", [None, *tasks], format_func=lambda k: tasks.get(k, "全部任务"))
@@ -195,7 +195,7 @@ def _reader(task: Task, key: str, preview: bool) -> tuple[Paper, int] | None:
                                  if e.paper_id == selected], key)
     if task.evidence:
         st.button("用证据写作", icon=":material/edit_note:", width="stretch",
-                  on_click=navigate, args=("AI 写作",))
+                  on_click=navigate, args=("写作",))
     return paper, page
 
 
@@ -277,44 +277,34 @@ def render(task_id: str) -> None:
     if preview:
         st.sidebar.caption("会话预览 · 本次会话保存")
     view_key = f"{key}:view"
-    view = st.session_state.setdefault(view_key, _LIBRARY)
-    offline = False
-    if task.mode == "mock" and view in ("review", "export"):
-        with st.sidebar.expander("彩排选项"):
-            preference = f"offline-preference:{task_id}"
-            offline = st.toggle("使用离线审核与导出", value=st.session_state.get(preference, True),
-                                key=f"offline:{task_id}")
-            st.session_state[preference] = offline
-
-    def change_view():
-        if view == _READER and st.session_state[view_key] == "review":
-            paper_id = st.session_state.get(f"{key}:last-paper")
-            if paper_id:
-                st.session_state[f"{key}:review-focus"] = (
-                    paper_id, st.session_state.get(f"{key}:last-page:{paper_id}"),
-                    st.session_state.get(f"{key}:jump"),
-                )
+    index = "全部摘录"
+    view = st.session_state.get(view_key, _LIBRARY)
+    if view not in (_LIBRARY, _READER, index):
+        view = _LIBRARY
+    st.session_state.setdefault(view_key, view)
+    if st.session_state[view_key] != view:
+        st.session_state[view_key] = view
 
     def tabs():
-        names = {_LIBRARY: "文献库", _READER: "摘录", "review": "审核", "export": "导出"}
+        names = {_LIBRARY: "文献库", index: "摘录库"}
+        if view == _READER:
+            names[_READER] = "PDF 阅读"
         st.segmented_control("文献工作区", list(names), format_func=names.get,
-                             required=True, key=view_key, label_visibility="collapsed", on_change=change_view)
+                             required=True, key=view_key, label_visibility="collapsed")
         if notice := st.session_state.pop(f"{key}:notice", None):
             kind, message = notice
             (st.error if kind == "error" else st.success)(message)
 
     if view == _LIBRARY:
         with st.container(key="rm-literature"):
-            st.title("文献与审核")
+            st.title("文献与摘录")
             st.caption(f"{task.name}　·　{len(task.papers)} 篇论文　·　{len(evidence_items)} 条证据")
             tabs()
             render_library(task, key, preview, reader_view=_READER)
         return
-    if offline:
-        st.session_state.pop(f"{key}:review-focus", None)
-    if view == "export" or offline:
+    if view == index:
         tabs()
-        (rehearsal_ui.review if offline else review.render)(task_id)
+        excerpts(task_id)
         return
 
     with st.container(key="rm-pdf-workspace"):
@@ -323,20 +313,7 @@ def render(task_id: str) -> None:
         reader, controls = st.columns([3, 1.25], gap="small")
         with controls, st.container(key="rm-reader-review", border=False):
             tabs()
-            if view == _READER:
-                selection = _reader(task, key, preview)
-            else:
-                source = review.render_panel(task_id)
-                if source and source[2].page:
-                    _, paper, item, _ = source
-                    st.session_state[f"{key}:last-paper"] = paper.paper_id
-                    st.session_state[f"{key}:last-page:{paper.paper_id}"] = item.page
-                    st.session_state[f"{key}:jump"] = item.evidence_id
-                    st.session_state[f"{key}:jump-count"] = source[3]
+            selection = _reader(task, key, preview)
         with reader, st.container(key="rm-reader-document"):
-            if view == "review" and source:
-                review.show_pdf(st, task_id, source)
-            elif view == _READER and selection:
+            if selection:
                 _document(task, key, *selection)
-            else:
-                st.info("在文献库中打开论文，或切换到「摘录」阅读原文。")

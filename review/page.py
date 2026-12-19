@@ -161,36 +161,14 @@ def _export_panel(st, task) -> None:
                            on_click="ignore", type="primary")
 
 
-def _focus_review(task, sources):
-    """When switching from reading, prefer the cited page, then the same paper."""
-    focus = st.session_state.pop(f"literature:{task.task_id}:review-focus", None)
-    if not focus:
-        return
-    paper_id, page, last_ref = focus
-    choices = []
-    for draft in task.drafts:
-        for ref in draft.evidence_ids:
-            if ref not in sources or sources[ref][0].paper_id != paper_id:
-                continue
-            same_page = sources[ref][1].page == page
-            rank = (same_page and ref == last_ref, same_page, draft.status == "pending")
-            choices.append((rank, draft, ref))
-    if not choices:
-        st.info("当前论文还没有被观点引用。下方列出任务中的其他观点。")
-        return
-    _, draft, ref = max(choices, key=lambda entry: entry[0])
-    st.session_state[f"review-draft:{task.task_id}"] = draft.draft_id
-    st.session_state[f"review-pdf:{draft.draft_id}:{draft.version}:source"] = ref
-
-
-def render_panel(task_id: str):
+def render_panel(task_id: str, *, exporting=False):
 
     task = db.load_task(task_id)
     refreshed = approval.invalidate_stale(task)
     if refreshed != task:
         task = db.save_task(refreshed)
         st.warning("部分审批已失效，请重新核对来源。")
-    if st.session_state.get(f"literature:{task_id}:view") == "export":
+    if exporting:
         _export_panel(st, task)
         return
 
@@ -207,7 +185,6 @@ def render_panel(task_id: str):
         labels[item.evidence_id] = f"{paper.title} · {location} · {evidence.text[:80]}"
 
     if task.drafts:
-        _focus_review(task, sources)
         drafts = {draft.draft_id: draft for draft in task.drafts}
         first_pending = next((i for i, d in enumerate(task.drafts) if d.status == "pending"), 0)
         selected = st.selectbox(
@@ -220,18 +197,8 @@ def render_panel(task_id: str):
         source = _select_evidence(st, draft, sources)
         _draft_editor(st, task, draft, sources, labels)
     else:
-        st.session_state.pop(f"literature:{task_id}:review-focus", None)
-        st.info("还没有草稿。可以先写作，或在下方添加人工观点。")
-        st.button("开始写作", on_click=navigate, args=("AI 写作",))
-
-    with st.expander("新增人工观点"):
-        with st.form(f"manual:{task_id}"):
-            claim = st.text_area("观点")
-            refs = st.multiselect("关联证据", list(labels), format_func=labels.get)
-            if st.form_submit_button("保存待审核观点"):
-                draft = approval.create_manual_draft(task, claim, tuple(refs))
-                db.save_task(replace(task, drafts=[*task.drafts, draft]))
-                st.rerun()
+        st.info("还没有草稿。请先在写作页保存一段观点。")
+        st.button("开始写作", on_click=navigate, args=("写作",))
     return source
 
 

@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import streamlit as st
 
-from core.navigation import navigate, review_button
+from core.navigation import navigate
 from core import database as db, rehearsal, task_manager
 
 
@@ -77,8 +77,7 @@ def render(task_id: str) -> None:
                     st.button("整理文献", icon=":material/library_books:", width="stretch",
                               on_click=navigate, args=("文献库",))
                     st.button("继续写作" if task.drafts else "开始写作", width="stretch",
-                              icon=":material/edit_note:", on_click=navigate, args=("AI 写作",))
-                    review_button()
+                              icon=":material/edit_note:", on_click=navigate, args=("写作",))
                 if task.mode == "mock" and not task.papers:
                     if st.button("载入三篇论文和原文证据"):
                         rehearsal.load_video_sources(task)
