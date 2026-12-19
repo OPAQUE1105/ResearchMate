@@ -89,8 +89,6 @@ def _writing_intent(st, key, current):
     def reset_conversation():
         for suffix in (":intent", ":intent-memory", ":search", ":search:q", ":selected", ":sync-refs", ":draft-choice"):
             st.session_state.pop(key + suffix, None)
-        for ref in current:
-            st.session_state.pop(f"{key}:pick:{ref}", None)
         for entry in list(st.session_state):
             if isinstance(entry, str) and entry.startswith(key + ":manual:"):
                 st.session_state.pop(entry, None)
@@ -107,14 +105,14 @@ def _writing_intent(st, key, current):
     return intent
 
 
-def _evidence_workspace(st, task, key, current, evidence, papers, label, saved, *, intent, ai):
-    st.subheader("本段引用")
+def _evidence_workspace(st, task, key, current, evidence, papers, label, *, intent, ai):
+    st.subheader("查找证据")
     if not current:
         live_ui.discard_preview(task)
         st.info("请先保存论文原文作为写作证据。")
         st.button("整理文献", type="primary", on_click=navigate, args=("文献库",))
         if not task.papers:
-            return ()
+            return
 
     if ai:
         st.button("使用写作意图作为搜索词", icon=":material/auto_awesome:", disabled=not intent.strip(),
@@ -128,41 +126,24 @@ def _evidence_workspace(st, task, key, current, evidence, papers, label, saved, 
     selection_key = key + ":selected"
     selected = set(st.session_state.get(selection_key, [])) & set(current)
 
-    def toggle(ref):
-        chosen = set(st.session_state.get(selection_key, []))
-        if st.session_state[f"{key}:pick:{ref}"]:
-            chosen.add(ref)
-        else:
-            chosen.discard(ref)
-        st.session_state[selection_key] = list(chosen)
-
-    def clear():
-        st.session_state[selection_key] = []
-        for ref in current:
-            st.session_state[f"{key}:pick:{ref}"] = False
-
-    toolbar, clear_col = st.columns([3, 1])
-    toolbar.caption(f"{len(selected)} 条引用 · {len({evidence[i].paper_id for i in selected})} 篇论文")
-    clear_col.button("清空引用", key=f"{key}:clear", disabled=not selected, on_click=clear)
     scores = {i: reading.rank(papers[evidence[i].paper_id].title + " " + evidence[i].text
                               + " " + notes.get((task.task_id, i), "") + " " + linked_notes.get(i, ""), terms)
               for i in current} if query else {}
     results = [i for i in current if not query or scores[i]]
     if query:
         results.sort(key=lambda i: -scores[i])
-    visible = [i for i in current if i in selected] + [i for i in results if i not in selected]
+    visible = [i for i in results if i not in selected]
     if not visible:
-        st.caption("暂无匹配证据，可修改搜索条件或返回文献库添加摘录。")
+        st.caption("没有其他可添加的匹配证据。")
     with st.container(height=280, border=True) if visible else st.container():
         for ref in visible:
-            widget = f"{key}:pick:{ref}"
-            if widget not in st.session_state:
-                st.session_state[widget] = ref in selected
-            select, action = st.columns([4, 1.6])
-            select.checkbox(label(ref), key=widget, on_change=toggle, args=(ref,))
-            with action:
-                _source_button(st, key, ref, evidence, papers, "cited" if ref in selected else "selection")
+            st.caption(label(ref))
             st.text(evidence[ref].text)
+            add, source = st.columns(2)
+            add.button("加入本段引用", key=f"{key}:add:{ref}",
+                       on_click=_set_reference, args=(st, key, ref, True))
+            with source:
+                _source_button(st, key, ref, evidence, papers, "selection")
             notes_ui.editor(task.task_id, ref, notes, surface="writing")
             st.divider()
     if query:
@@ -171,7 +152,35 @@ def _evidence_workspace(st, task, key, current, evidence, papers, label, saved, 
         if hits:
             st.caption("阅读批注不是写作证据。需要引用时，再打开批注并加入证据库。")
             annotation_search_results(task, hits, surface="writing")
-    return tuple(i for i in current if i in selected)
+
+
+
+def _set_reference(st, key, ref, include):
+    selection_key = key + ":selected"
+    chosen = list(st.session_state.get(selection_key, []))
+    if include and ref not in chosen:
+        chosen.append(ref)
+    elif not include:
+        chosen = [item for item in chosen if item != ref]
+    st.session_state[selection_key] = chosen
+
+
+def _reference_list(st, task, key, refs, evidence, papers, label):
+    st.subheader("本段引用")
+    if not refs:
+        st.caption("从左边找到原文，再点「加入本段引用」。")
+        return
+    notes = db.evidence_notes(task.task_id)
+    for ref in refs:
+        with st.container(border=True):
+            st.caption(label(ref))
+            st.text(evidence[ref].text)
+            source, remove = st.columns(2)
+            with source:
+                _source_button(st, key, ref, evidence, papers, "cited")
+            remove.button("移除引用", key=f"{key}:remove:{ref}",
+                          on_click=_set_reference, args=(st, key, ref, False))
+            notes_ui.editor(task.task_id, ref, notes, surface="writing")
 
 
 def _generate_workspace(st, task, key, ids, intent, saved):
@@ -216,7 +225,7 @@ def _manual_workspace(st, task, key, ids, saved):
                         on_change=lambda: st.session_state.update({buffer: st.session_state[widget]}),
                         placeholder="在这里写背景、方法、结果、讨论，或其他你需要的段落。")
     if not ids:
-        st.caption("在左边给本段添加引用。")
+        st.caption("从左边的搜索结果加入引用。")
     if st.button("保存为待审核段落", disabled=not (text.strip() and ids), type="primary",
                  key=key + ":save-manual"):
         try:
@@ -299,8 +308,6 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
         original = st.session_state.get(f"{key}:original-intent:{ref}", "")
         st.session_state[key + ":intent-memory"] = original
         st.session_state[key + ":intent"] = original
-        for eid in evidence:
-            st.session_state[f"{key}:pick:{eid}"] = eid in selected
 
     if options:
         if st.session_state.get(choice_key) is not None and st.session_state[choice_key] not in options:
@@ -400,7 +407,7 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
                        f"当前中文草稿：{text}；当前英文草稿：{english}；最新修改要求：{prompt}")
         try:
             if not refs:
-                raise ValueError("请在左侧选择至少一条证据。")
+                raise ValueError("请先给本段添加至少一条引用。")
             with st.spinner("正在调整草稿…"):
                 updated = live_ui.submit_writing(task, refs, instruction, _save_generated, draft=draft)
             st.session_state[history_key] = [*history, prompt]
@@ -476,8 +483,6 @@ def render(task_id: str) -> None:
         refs_to_sync = st.session_state.pop(key + ":sync-refs", None)
         if refs_to_sync is not None:
             st.session_state[key + ":selected"] = list(refs_to_sync)
-            for ref in current:
-                st.session_state[f"{key}:pick:{ref}"] = ref in refs_to_sync
     left, right = st.columns([1, 1.15], gap="medium")
     if real:
         with right:
@@ -487,13 +492,13 @@ def render(task_id: str) -> None:
         with left, st.container(border=True):
             if source_ref := st.session_state.get(key + ":source"):
                 _writing_source(st, task, key, source_ref)
-                ids = _selected_evidence(st, key, evidence, papers)
             else:
-                ids = _evidence_workspace(st, task, key, current, evidence, papers, label, saved,
-                                          intent=intent, ai=ai)
+                _evidence_workspace(st, task, key, current, evidence, papers, label, intent=intent, ai=ai)
+        ids = _selected_evidence(st, key, evidence, papers)
         # Searching can create a request record and advance the task revision.
         task = db.load_task(task_id)
         with right:
+            _reference_list(st, task, key, ids, evidence, papers, label)
             if ai:
                 _generate_workspace(st, task, key, ids, intent, saved)
             else:

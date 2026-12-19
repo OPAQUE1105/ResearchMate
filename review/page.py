@@ -103,8 +103,6 @@ def _continue_current(task, draft_id):
     st.session_state.pop(key + ":draft-choice", None)
     selected = next(d.evidence_ids for d in task.drafts if d.draft_id == draft_id)
     st.session_state[key + ":selected"] = list(selected)
-    for item in task.evidence:
-        st.session_state[f"{key}:pick:{item.evidence_id}"] = item.evidence_id in selected
 
 
 def _export_panel(st, task) -> None:

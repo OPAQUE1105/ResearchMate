@@ -116,7 +116,7 @@ def _click(app, label):
 def _prepare(app, task, ids=("e",)):
     app.text_area(key=f"writing:{task.task_id}:intent").set_value("写一段英文方法分析").run()
     for ref in ids:
-        app.checkbox(key=f"writing:{task.task_id}:pick:{ref}").check().run()
+        app.button(key=f"writing:{task.task_id}:add:{ref}").click().run()
 
 
 def test_clicks(setup_live):
@@ -143,7 +143,7 @@ def test_writing_dialogue_retains_evidence_and_new_chat_clears(setup_live):
     _prepare(app, task)
     _click(app, "生成草稿")
     initial = db.load_task(task.task_id).drafts[0]
-    app.checkbox(key=f"writing:{task.task_id}:pick:e2").check().run()
+    app.button(key=f"writing:{task.task_id}:add:e2").click().run()
     assert any(h.value == "本段引用" for h in app.subheader)
     assert not any(t.label == "调整本段引用" for t in app.multiselect)
     assert any("未保存" in warning.value for warning in app.warning)
@@ -164,7 +164,7 @@ def test_writing_dialogue_retains_evidence_and_new_chat_clears(setup_live):
     assert not any(panel.label.startswith("已选但未引用") for panel in app.expander)
     _click(app, "新建对话")
     assert app.text_area(key=f"writing:{task.task_id}:intent").value == ""
-    assert not any(c.value for c in app.checkbox)
+    assert not any(b.key and ":remove:" in b.key for b in app.button)
     assert not app.chat_input
     assert db.load_task(task.task_id).drafts == [changed]
     assert post.call_count == 2
@@ -177,11 +177,11 @@ def test_legacy_draft_completes_english_only_on_click(setup_live):
     task = live_ui.manual(task, "原有中文段落", ("e",))
     original = task.drafts[0]
     app = _writing_app()
-    app.checkbox(key=f"writing:{task.task_id}:pick:pending").check().run()
+    app.button(key=f"writing:{task.task_id}:add:pending").click().run()
     assert next(t for t in app.text_area if t.label == "English").value == ""
     post.assert_not_called()
     assert next(b for b in app.button if b.label == "补生成英文").disabled
-    app.checkbox(key=f"writing:{task.task_id}:pick:pending").uncheck().run()
+    app.button(key=f"writing:{task.task_id}:remove:pending").click().run()
 
     post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
         {"claims": [{"claim": "不能覆盖原中文", "english": "Existing Chinese paragraph.", "evidence_ids": ["e"]}]})
@@ -218,7 +218,7 @@ def test_manual_mode_keeps_evidence_and_unsaved_text_without_network(setup_live)
     assert any(b.label == "生成草稿" for b in right.button)
     assert not any(t.label == "段落正文" for t in app.text_area)
     app.radio(key=method).set_value("自己写").run()
-    assert app.checkbox(key=f"writing:{task.task_id}:pick:e").value
+    assert app.button(key=f"writing:{task.task_id}:remove:e")
     assert not any(b.label == "生成草稿" for b in app.button)
     right = next(c for c in app.main.get("column") if any(r.key == method for r in c.radio))
     assert any(t.label == "段落正文" for t in right.text_area)
@@ -286,12 +286,12 @@ def test_switch_evidence_isolates_unsaved_manual_text(setup_live):
     app.radio(key=f"writing:{task.task_id}:method").set_value("自己写").run()
     manual = lambda: next(t for t in app.text_area if t.label == "段落正文")
     manual().set_value("第一条").run()
-    app.checkbox(key=f"writing:{task.task_id}:pick:e2").check().run()
-    app.checkbox(key=f"writing:{task.task_id}:pick:e").uncheck().run()
+    app.button(key=f"writing:{task.task_id}:add:e2").click().run()
+    app.button(key=f"writing:{task.task_id}:remove:e").click().run()
     assert manual().value == ""
     manual().set_value("第二条").run()
-    app.checkbox(key=f"writing:{task.task_id}:pick:e").check().run()
-    app.checkbox(key=f"writing:{task.task_id}:pick:e2").uncheck().run()
+    app.button(key=f"writing:{task.task_id}:add:e").click().run()
+    app.button(key=f"writing:{task.task_id}:remove:e2").click().run()
     assert manual().value == "第一条"
     post.assert_not_called()
 
@@ -309,7 +309,7 @@ def test_writing_search_preserves_selection_and_only_sends_checked_evidence(setu
     app.text_input(key=f"writing:{task.task_id}:search:q").set_value("另一篇")
     _click(app, "搜索")
     assert "Test sentence" not in post.call_args.kwargs["json"]["messages"][0]["content"]
-    assert app.checkbox(key=f"writing:{task.task_id}:pick:e").value
+    assert app.button(key=f"writing:{task.task_id}:remove:e")
     post.return_value.json.return_value = original
     _click(app, "生成草稿")
     prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
@@ -437,8 +437,8 @@ def test_evidence_note_is_editable_and_searches_locally_without_model_disclosure
     post.return_value.json.return_value["choices"][0]["message"]["content"] = '{"terms":["unrelated"]}'
     app.text_input(key=f"writing:{task.task_id}:search:q").set_value("cedar")
     _click(app, "搜索")
-    assert app.checkbox(key=f"writing:{task.task_id}:pick:e")
-    assert not any(c.key == f"writing:{task.task_id}:pick:e2" for c in app.checkbox)
+    assert app.button(key=f"writing:{task.task_id}:add:e")
+    assert not any(b.key == f"writing:{task.task_id}:add:e2" for b in app.button)
     payload = post.call_args.kwargs["json"]["messages"][0]["content"]
     assert "cedar" in payload and "私密备注不可外发" not in payload and "Test sentence" not in payload
     db.delete_task(task.task_id)
@@ -480,7 +480,7 @@ def test_from_uploaded_pdf_to_word_without_confirming_by_download(setup_live):
     app.text_input(key=f"writing:{task.task_id}:search:q").set_value("cedar")
     _click(app, "搜索")
     assert "私人备注" not in post.call_args.kwargs["json"]["messages"][0]["content"]
-    app.checkbox(key=f"writing:{task.task_id}:pick:{ref}").check().run()
+    app.button(key=f"writing:{task.task_id}:add:{ref}").click().run()
     post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
         {"claims": [{"claim": "编译器反馈提高了测试通过率。", "english": "Compiler feedback improved the test pass rate.",
                      "evidence_ids": [ref]}]}
@@ -573,7 +573,7 @@ def test_writing_search_finds_ordinary_and_updated_annotation_notes_privately(se
     app = _writing_app()
     app.text_input(key=f"writing:{task.task_id}:search:q").set_value("maple")
     _click(app, "搜索")
-    assert app.checkbox(key=f"writing:{task.task_id}:pick:{evidence_id}")
+    assert app.button(key=f"writing:{task.task_id}:add:{evidence_id}")
     assert not any(b.label == "查看批注" for b in app.button)
     assert "更新后的私密备注" not in post.call_args.kwargs["json"]["messages"][0]["content"]
 
@@ -587,10 +587,10 @@ def test_single_reference_list_saves_manual_changes_and_reflects_actual_ai_citat
     # The answer cited only e, so e2 is no longer checked in the single list.
     original = db.load_task(task.task_id).drafts[0]
     key = f"writing:{task.task_id}"
-    assert app.checkbox(key=key + ":pick:e").value
-    assert not app.checkbox(key=key + ":pick:e2").value
+    assert app.button(key=key + ":remove:e")
+    assert app.button(key=key + ":add:e2")
     assert original.evidence_ids == ("e",)
-    app.checkbox(key=key + ":pick:e2").check().run()
+    app.button(key=key + ":add:e2").click().run()
     post.assert_called_once()
     assert db.load_task(task.task_id).drafts[0].evidence_ids == ("e",)
     _click(app, "保存修改")
@@ -598,5 +598,5 @@ def test_single_reference_list_saves_manual_changes_and_reflects_actual_ai_citat
     assert updated.draft_id == original.draft_id and updated.claim == original.claim
     assert updated.evidence_ids == ("e", "e2")
     assert updated.status == "pending"
-    assert app.checkbox(key=key + ":pick:e2").value
+    assert app.button(key=key + ":remove:e2")
     assert not any(w.label == "调整本段引用" for w in app.multiselect)
