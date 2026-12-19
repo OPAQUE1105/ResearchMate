@@ -4,7 +4,7 @@
 
 从共同的 main 创建各自的功能分支。每人维护自己的模块、测试和个人记录。公共入口、依赖和数据结构由 A 统一合并。
 
-各模块提供 `page.render(task_id)`。先读取 [demo.json](../samples/demo.json) 独立开发，不改写公共样例。A 完成数据库后统一切换到任务读写接口。
+各模块提供 `page.render(task_id)`，调用 `database.load_task(task_id)` 后用返回的新快照继续工作。公共 [demo.json](../samples/demo.json) 只读，使用任务管理页复制样例时重新分配 ID。真实任务和关闭离线彩排的模拟任务调用 C、D 原入口。
 
 | 提供方 → 使用方 | 约定 |
 |---|---|
@@ -28,7 +28,43 @@
 - 批准记录绑定内容、证据、来源版本和文件指纹。逐条批准后再批准最终导出。只导出选入正文的 synthesis 观点，排除 rejected 和单篇摘要，空正文或存在 pending 正文时阻止导出。修改后重算批准有效性。
 - 异常约定为 KeyError 表示记录不存在，ValueError 表示输入或引用不合法，PermissionError 表示未获授权或批准，RuntimeError 表示版本冲突或服务失败。页面需要提示用户，避免泄露密钥。
 
-## 交接调用示例
+## 可运行的本地读写示例
+
+在仓库根目录运行。此例只写一个新的模拟任务，使用合成摘要作为证据，不依赖网络或 PDF。审批步骤由测试模拟，真实页面必须先获取用户决定。
+
+```python
+from core import database as db, task_manager as tm, rehearsal
+from core.models import Metadata
+from literature import evidence, pdf_parser
+
+db.init_db()
+task = tm.create_task("读写联调")
+paper = pdf_parser.import_paper(task, Metadata("Demo Study", "Chen, L.", 2026))
+task.papers.append(paper)
+task = db.save_task(task)
+
+text = "The sample included 30 students."
+item = evidence.create_abstract_evidence(task, paper.paper_id, text, text)
+task.evidence.append(item)
+task = db.save_task(task)
+
+task = rehearsal.add_claim(task, "样例纳入 30 名学生。", (item.evidence_id,))
+draft = task.drafts[-1]
+task = rehearsal.review_claim(task, draft.draft_id, draft.claim, approve=True)
+task = rehearsal.approve_export(task)
+saved = tm.open_task(task.task_id)
+assert saved == task
+assert saved.papers[0].paper_id == saved.evidence[0].paper_id
+assert saved.evidence[0].evidence_id in saved.drafts[0].evidence_ids
+assert saved.approvals[0].draft_version == saved.drafts[0].version
+assert saved.approvals[-1].draft_id is None
+```
+
+**D 的事务接口**　使用 `db.update_task(task_id, change)`。回调收到最新快照，须在回调中核对请求、来源和许可，返回更新后的 Task。抛出异常时整笔回滚。回调内不嵌套数据库写入，提交返回后才能发起网络请求。[双线程示例](../tests/test_core.py) 验证同一授权只有一个消费者成功。数据库检查状态转移和记录归属，业务指纹计算和请求核验仍由 D 负责。
+
+已有来源升级时历史证据保留，受影响的已批准观点退回 pending，其他观点的批准保留。旧快照写入抛出 RuntimeError。刷新后须重新确认修改内容，不能只改 revision 重试。
+
+## 正式模块交接调用示例
 
 以下为接口实现后的调用顺序。假设已有本地 PDF，且用户已选择原文。真实调用时必须在界面获取用户决定。示例中的变量需由页面传入。
 
@@ -81,6 +117,7 @@ if user_confirmed_export:
 - `load_task(task_id: str) -> Task`　按 ID 读取完整快照，找不到时抛出 KeyError。
 - `save_task(task: Task) -> Task`　按 revision 原子保存并返回新版本，拒绝过期写入及回滚已消费授权。
 - `delete_task(task_id: str) -> None`　删除已由用户确认的任务，隔离其他任务。
+- `update_task(task_id: str, change: Callable[[Task], Task]) -> Task`　在单个写事务中读取并更新任务。
 
 ### [core/task_manager.py](../core/task_manager.py)
 

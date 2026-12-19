@@ -15,6 +15,10 @@ venv/
 !/data/exports/.gitkeep
 /samples/papers/*
 !/samples/papers/.gitkeep
+!/samples/papers/video-physics/
+/samples/papers/video-physics/*
+!/samples/papers/video-physics/video-physics-evidence.json
+!/samples/papers/video-physics/fetch_papers.py
 *.db
 *.sqlite*
 *.log
