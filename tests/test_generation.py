@@ -1,6 +1,12 @@
 import json
 import unittest
-from importlib.util import find_spec
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from core import database as db, rehearsal, task_manager as tm
+from core.config import ROOT
+from generation.page import _save_generated
+from literature.evidence import create_abstract_evidence
 from dataclasses import replace
 from itertools import combinations
 from unittest.mock import patch
@@ -87,25 +93,87 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(self.task.drafts[0], draft)
 
 
-@unittest.skipUnless(find_spec("streamlit"), "未安装 Streamlit，跳过页面交互测试")
-class WritingPageTests(unittest.TestCase):
-    def test_generate_edit_and_switch(self):
-        from streamlit.testing.v1 import AppTest
-        from core.config import ROOT
+def _open_writing():
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=20).run()
+    app.sidebar.radio[0].set_value("AI 写作").run()
+    assert not app.exception and not app.error
+    return app
 
-        app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=15).run()
-        app.sidebar.radio[0].set_value("AI 写作").run()
-        self.assertFalse(app.exception)
-        app.button[0].click().run()
-        self.assertEqual(len(app.text_area), 2)
-        app.text_area[0].set_value("更改后的观点").run()
-        app.button[1].click().run()
-        self.assertEqual(app.text_area[0].value, "更改后的观点")
-        self.assertTrue(any("v2" in c.value for c in app.caption))
-        app.main.radio[0].set_value("单篇摘要").run()
-        app.button[0].click().run()
-        self.assertEqual(len(app.text_area), 3)
-        app.sidebar.radio[0].set_value("任务管理").run()
-        app.sidebar.radio[0].set_value("AI 写作").run()
-        self.assertFalse(app.exception)
-        self.assertEqual(app.text_area[0].value, "更改后的观点")
+
+def _click(app, label):
+    next(b for b in app.button if b.label == label).click().run()
+    assert not app.exception and not app.error
+
+
+def _fixture_task():
+    task = tm.create_task("摘录联调")
+    fixture = sample_task()
+    for n, (p, e) in enumerate(zip(fixture.papers, fixture.evidence)):
+        paper = replace(p, paper_id=f"local-{n}", pdf_path=None, sha256=None)
+        task.papers.append(paper)
+        task.evidence.append(create_abstract_evidence(task, paper.paper_id, e.text, e.text))
+    return db.save_task(task)
+
+
+def test_generate_edit_reopen_review_and_isolate(local_store):
+    task = _fixture_task()
+    app = _open_writing()
+    _click(app, "模拟生成")
+    saved = db.load_task(task.task_id)
+    assert len(saved.drafts) == 2
+    assert {ref for d in saved.drafts for ref in d.evidence_ids} == {e.evidence_id for e in task.evidence}
+    app.main.radio[0].set_value("单篇摘要").run()
+    _click(app, "模拟生成")
+    assert db.load_task(task.task_id).drafts[-1].kind == "summary"
+    app.sidebar.radio[0].set_value("审核与导出").run()
+    for draft in saved.drafts:
+        next(b for b in app.button if b.label == "批准此条" and not b.disabled
+             and "yes:" + task.task_id + ":" + draft.draft_id in b.key).click().run()
+    _click(app, "批准本次导出")
+    assert rehearsal.export_word(task.task_id).startswith(b"PK")
+    reopened = _open_writing()
+    next(t for t in reopened.text_area if t.label == "观点 1").set_value("修订观点").run()
+    _click(reopened, "保存修改")
+    updated = tm.open_task(task.task_id)
+    assert updated.drafts[0].claim == "修订观点"
+    assert updated.drafts[0].version == 2 and updated.drafts[0].status == "pending"
+    assert len(updated.approvals) == 1
+    with pytest.raises(PermissionError):
+        rehearsal.export_word(task.task_id)
+    empty = tm.create_task("新任务")
+    reopened.run()
+    reopened.sidebar.selectbox[0].select(empty.task_id).run()
+    assert not reopened.text_area and not reopened.get("download_button")
+    reopened.sidebar.selectbox[0].select(task.task_id).run()
+    assert any(t.value == "修订观点" for t in reopened.text_area)
+
+
+def test_stale_generation_is_not_saved(local_store):
+    task = _fixture_task()
+    refs = tuple(e.evidence_id for e in task.evidence)
+    req = build_request(task, "synthesis", refs, model="mock", endpoint="local://mock")
+    newer = db.save_task(replace(task, name="已重命名"))
+    with pytest.raises(RuntimeError):
+        _save_generated(task, req)
+    assert db.load_task(task.task_id) == newer
+
+
+def test_live_page_never_generates_mock(local_store):
+    task = tm.create_task("真实任务", mode="live")
+    app = _open_writing()
+    assert all(b.label != "模拟生成" for b in app.button)
+    assert db.load_task(task.task_id) == task
+
+
+def test_real_demo_pdfs_to_saved_drafts(local_store, monkeypatch):
+    if not all((ROOT / p.pdf_path).is_file() for p in sample_task().papers):
+        pytest.skip("未下载演示 PDF")
+    from literature import pdf_parser
+    for module in (db, pdf_parser):
+        monkeypatch.setattr(module, "ROOT", ROOT)
+    task = rehearsal.load_video_sources(tm.create_task("三篇实测"))
+    app = _open_writing()
+    _click(app, "模拟生成")
+    result = tm.open_task(task.task_id)
+    assert len(result.drafts) == 2
+    assert {ref for d in result.drafts for ref in d.evidence_ids} == {e.evidence_id for e in task.evidence}

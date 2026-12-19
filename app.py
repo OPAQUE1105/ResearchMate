@@ -39,8 +39,7 @@ def _workspace() -> None:
     selected = st.sidebar.radio("工作区", list(pages))
     if task.mode == "mock":
         st.sidebar.caption("模拟任务，写作内容不会发给模型。")
-        if st.sidebar.toggle("使用离线彩排页", value=True, key=f"offline:{task_id}"):
-            pages["AI 写作"] = rehearsal_ui.write
+        if st.sidebar.toggle("使用离线审核与导出", value=True, key=f"offline:{task_id}"):
             pages["审核与导出"] = rehearsal_ui.review
     else:
         st.sidebar.caption("真实任务，向模型发送内容前须单独授权。")
