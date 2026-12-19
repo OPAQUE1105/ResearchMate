@@ -25,6 +25,9 @@ ResearchMate/
 │   ├── config.py                 # 运行配置与路径
 │   ├── database.py               # SQLite 存储
 │   ├── models.py                 # 共享数据结构
+│   ├── validation.py             # 任务归属、审批和版本检查
+│   ├── rehearsal.py              # 本地样例和模拟写作、审批、导出
+│   ├── rehearsal_ui.py           # mock 任务可选的离线彩排页
 │   ├── page.py                   # 模块页面 render(task_id)
 │   └── task_manager.py           # 任务创建、切换与恢复
 ├── literature/                   # B · 文献检索与证据
@@ -74,17 +77,24 @@ ResearchMate/
 
 ## 快速启动
 
-[公共数据结构](core/models.py) 和 [函数签名与交接示例](docs/README.md) 已统一。业务函数暂时抛出 `NotImplementedError`，由各组员实现。
+**A3 离线联调版 0.1** 已接入任务管理、SQLite 和 B 的文献模块。模拟任务默认使用独立的离线彩排页，支持预写或手填综述、逐条审核和下载 Word。正式 C、D 页面尚待合并。当前版本没有向 Qwen 发送内容，导出使用简式编号引用。
 
-当前为开发骨架，四个占位页面使用合成样例。数据库、检索、生成、审核和导出待实现。建议在仓库根目录用 Windows PowerShell 和 Python 3.12 执行以下命令，之后用最后一行启动。
+在 Windows PowerShell 中切到仓库根目录，使用 Python 3.12 或更新版本。本次实测 Python 3.14.4。初次使用执行全部命令，之后只需最后一行。
 
 ```powershell
-py -3.12 -m venv .venv
+py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe .\samples\papers\video-physics\fetch_papers.py
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-运行测试用 `.\.venv\Scripts\python.exe -m pytest -q tests`。预览无需密钥。接入服务时复制 `.env.example` 为本机 `.env`，由后端加载。演示证据 JSON 随仓库提供，运行 `.\.venv\Scripts\python.exe .\samples\papers\video-physics\fetch_papers.py` 可从 arXiv 获取并校验三篇定版 PDF。上传与导出文件放在 `data/`。
+浏览器打开 [本机应用](http://127.0.0.1:8501)。第三条命令下载并校验三篇定版 PDF，可跳过后使用「打开单篇合成样例」。离线彩排无需密钥。可选配置见 `.env.example`，复制为本机 `.env` 后填写，环境变量优先。测试用 `.\.venv\Scripts\python.exe -m pytest -q tests`，缺少三篇 PDF 时对应测试会跳过。
+
+1. **从空任务彩排**。在「任务管理」新建模拟任务，点击「载入三篇论文和原文证据」。在「文献与证据」切换到「证据阅读」，点「回到证据原页」。在「AI 写作」保留三条证据，保存待审核观点。到「审核与导出」依次点「批准此条」「批准本次导出」「下载 Word 彩排稿」。也可自行上传一篇 PDF，保存摘录后手填观点。
+2. **直接恢复**。点「新建三篇完整样例」创建带模拟审批的独立任务。按 Ctrl+C 停止程序，再次启动后从侧栏选回原任务。侧栏 ID 前缀可区分同名任务。重开时保留已保存记录，未提交的表单内容不会保存。
+3. **重置**。点「新建空白任务」或再次创建样例。若要移除旧副本，在原任务下展开删除区、勾选确认并删除。保留共享论文和已下载文档。迁移电脑时先停程序，同时备份 `data/researchmate.sqlite3`、`data/uploads/` 和本地演示 PDF。只复制数据库无法恢复原文。
+
+完整交接见 [A 的架构图、恢复实测和讲稿](docs/A_core.md)。真实任务或关闭「使用离线彩排页」会进入组员正式页面，当前仅供接口联调。
 
 [协作与接口约定](docs/README.md) · [合成样例](samples/demo.json)
 
@@ -104,8 +114,8 @@ py -3.12 -m venv .venv
 
 **开发与自测**
 
-- [ ] **交给 B、C、D 一套开发基础。** 维护共享仓库和 Streamlit 导航，将样例任务接入真实数据读写接口。约定任务、论文、证据、草稿和审批记录的 ID 与版本字段。
-- [ ] **交付任务管理页面和 SQLite 数据库。** 支持创建、保存、切换和重开任务。不同任务的数据相互隔离。
+- [x] **交给 B、C、D 一套开发基础。** 维护共享仓库和 Streamlit 导航，将样例任务接入真实数据读写接口。约定任务、论文、证据、草稿和审批记录的 ID 与版本字段。
+- [x] **交付任务管理页面和 SQLite 数据库。** 支持创建、保存、切换和重开任务。不同任务的数据相互隔离。
 - [ ] **交付可运行的演示版。** 合并 B、C、D 的代码，在展示电脑上从空任务走到 Word 导出。准备一个空任务和一个可恢复的完整任务，标记演示版本，写好启动和重置说明。
 - [ ] **交付架构图、恢复测试记录和最终 PPT。** 实测重启前后哪些数据得到保留。收齐 B、C、D 的展示页，补上架构选择和相对 Assignment 2 的变化。核对 Canvas 场次，组织彩排，在本组展示开始前上传 PPT 和 D 的视频。
 
