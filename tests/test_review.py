@@ -147,6 +147,7 @@ def test_review_full_pdf_and_unsaved_edits(local_store, monkeypatch):
     assert all(0 <= x <= 1 for x in first["marks"][0])
 
     assert any(field.label == "中文" for field in app.text_area)
+    next(b for b in app.button if b.label == "返回证据列表").click().run()
     next(b for b in app.button if b.key and ":locate:cited:" in b.key).click().run()
     assert calls[-1][1]["key"] == options["key"]
     assert target()["id"] != first["id"]

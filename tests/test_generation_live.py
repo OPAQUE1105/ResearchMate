@@ -144,8 +144,10 @@ def test_writing_dialogue_retains_evidence_and_new_chat_clears(setup_live):
     _click(app, "生成草稿")
     initial = db.load_task(task.task_id).drafts[0]
     app.checkbox(key=f"writing:{task.task_id}:pick:e2").check().run()
-    pending = next(panel for panel in app.expander if panel.label == "已选但未引用（1 条）")
-    assert [item.value for item in pending.text] == ["Other text"]
+    assert any(h.value == "本段引用" for h in app.subheader)
+    assert not any(t.label == "调整本段引用" for t in app.multiselect)
+    assert any("未保存" in warning.value for warning in app.warning)
+    assert next(b for b in app.button if b.label == "确认这段").disabled
     assert db.load_task(task.task_id).drafts[0].evidence_ids == ("e",)
     post.assert_called_once()
     post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
@@ -178,6 +180,8 @@ def test_legacy_draft_completes_english_only_on_click(setup_live):
     app.checkbox(key=f"writing:{task.task_id}:pick:pending").check().run()
     assert next(t for t in app.text_area if t.label == "English").value == ""
     post.assert_not_called()
+    assert next(b for b in app.button if b.label == "补生成英文").disabled
+    app.checkbox(key=f"writing:{task.task_id}:pick:pending").uncheck().run()
 
     post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
         {"claims": [{"claim": "不能覆盖原中文", "english": "Existing Chinese paragraph.", "evidence_ids": ["e"]}]})
@@ -186,7 +190,7 @@ def test_legacy_draft_completes_english_only_on_click(setup_live):
     assert changed == replace(original, english="Existing Chinese paragraph.", version=2)
     assert next(t for t in app.text_area if t.label == "English").value == "Existing Chinese paragraph."
     assert not any(button.label == "补生成英文" for button in app.button)
-    assert next(panel for panel in app.expander if panel.label == "已选但未引用（1 条）")
+    assert not any(panel.label.startswith("已选") for panel in app.expander)
     prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
     assert "原有中文段落" in prompt and "Not used in this paragraph" not in prompt
     post.assert_called_once()
@@ -305,7 +309,7 @@ def test_writing_search_preserves_selection_and_only_sends_checked_evidence(setu
     app.text_input(key=f"writing:{task.task_id}:search:q").set_value("另一篇")
     _click(app, "搜索")
     assert "Test sentence" not in post.call_args.kwargs["json"]["messages"][0]["content"]
-    assert not any(c.key == f"writing:{task.task_id}:pick:e" for c in app.checkbox)
+    assert app.checkbox(key=f"writing:{task.task_id}:pick:e").value
     post.return_value.json.return_value = original
     _click(app, "生成草稿")
     prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
@@ -572,3 +576,27 @@ def test_writing_search_finds_ordinary_and_updated_annotation_notes_privately(se
     assert app.checkbox(key=f"writing:{task.task_id}:pick:{evidence_id}")
     assert not any(b.label == "查看批注" for b in app.button)
     assert "更新后的私密备注" not in post.call_args.kwargs["json"]["messages"][0]["content"]
+
+def test_single_reference_list_saves_manual_changes_and_reflects_actual_ai_citations(setup_live):
+    task, _, post = setup_live
+    task.evidence.append(Evidence("e2", "p", 1, None, "Another passage", "abstract"))
+    task = db.save_task(task)
+    app = _writing_app()
+    _prepare(app, task, ("e", "e2"))
+    _click(app, "生成草稿")
+    # The answer cited only e, so e2 is no longer checked in the single list.
+    original = db.load_task(task.task_id).drafts[0]
+    key = f"writing:{task.task_id}"
+    assert app.checkbox(key=key + ":pick:e").value
+    assert not app.checkbox(key=key + ":pick:e2").value
+    assert original.evidence_ids == ("e",)
+    app.checkbox(key=key + ":pick:e2").check().run()
+    post.assert_called_once()
+    assert db.load_task(task.task_id).drafts[0].evidence_ids == ("e",)
+    _click(app, "保存修改")
+    updated = db.load_task(task.task_id).drafts[0]
+    assert updated.draft_id == original.draft_id and updated.claim == original.claim
+    assert updated.evidence_ids == ("e", "e2")
+    assert updated.status == "pending"
+    assert app.checkbox(key=key + ":pick:e2").value
+    assert not any(w.label == "调整本段引用" for w in app.multiselect)
