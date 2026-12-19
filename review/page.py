@@ -34,6 +34,10 @@ def _rect_marks(page, text):
     return marks
 
 
+def pdf_viewer_key(task_id, paper):
+    return f"paper:{task_id}:{paper.paper_id}:{paper.version}"
+
+
 def render_pdf(st, task_id, paper, page_number, *, item=None, jump=0, annotations=()):
     """Keep one PDF viewer per source version, with separate citation highlights and underlines."""
     try:
@@ -54,7 +58,7 @@ def render_pdf(st, task_id, paper, page_number, *, item=None, jump=0, annotation
 
     if item and not marks:
         st.caption(f"已定位到第 {page_number} 页，可在「查看摘录」中对照。")
-    viewer_key = f"paper:{task_id}:{paper.paper_id}:{paper.version}"
+    viewer_key = pdf_viewer_key(task_id, paper)
     target = {"id": [viewer_key, page_number, item.evidence_id if item else None, jump],
               "page": page_number, "marks": marks, "underlines": underlines}
     st.html(f'<span hidden data-rm-pdf-target="{escape(json.dumps(target), quote=True)}"></span>')

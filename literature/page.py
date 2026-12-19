@@ -212,7 +212,7 @@ def _reader_action(task_id, key, paper, page, pages, action):
     """Apply a PDF click/selection before the right-hand form is rendered."""
     if not isinstance(action, dict):
         return
-    if action.get("paper") != f"pdf:{task_id}:{paper.paper_id}:{paper.version}":
+    if action.get("paper") != review.pdf_viewer_key(task_id, paper):
         return
     if action.get("type") == "clear":
         st.session_state.pop(f"{key}:annotation", None)
@@ -355,6 +355,8 @@ def _excerpt_form(task: Task, paper: Paper, page: int, original: str, key: str, 
     if not (submitted or underline):
         return
     try:
+        if not excerpt.strip():
+            raise ValueError("右侧还没有收到选中的文字。请重新选中文字，或复制后粘贴到「选取的原文」。")
         if not selected_page.isdecimal() or int(selected_page) < 1:
             raise ValueError("请输入有效的 PDF 页码。")
         page = int(selected_page)
@@ -371,7 +373,7 @@ def _excerpt_form(task: Task, paper: Paper, page: int, original: str, key: str, 
     except DuplicateEvidenceError as error:
         st.info(str(error))
     except (KeyError, ValueError, RuntimeError) as error:
-        st.error(f"无法保存证据：{error}")
+        st.error(f"无法保存{'批注' if underline else '证据'}：{error}")
     else:
         st.session_state[f"{key}:jump"] = item.evidence_id
         st.session_state[f"{key}:jump-count"] = st.session_state.get(f"{key}:jump-count", 0) + 1

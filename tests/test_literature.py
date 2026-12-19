@@ -485,7 +485,11 @@ def test_pdf_click_resets_sidebar_and_allows_consecutive_underlines(source_task,
     app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
     app.button(key="workspace-nav:sources").click().run()
     next(b for b in app.button if b.label == "打开").click().run()
-    viewer = f"pdf:{task.task_id}:{paper.paper_id}:{paper.version}"
+    import re
+    from html import unescape
+    marker = next(node.value for node in app.html if "data-rm-pdf-target=" in node.value)
+    viewer = json.loads(unescape(re.search(r'data-rm-pdf-target="([^"]+)"', marker)[1]))["id"][0]
+    assert viewer.startswith("paper:")
 
     def event(name, value):
         component = next(e for e in app.get("bidi_component") if "rm-selection" in e.proto.id)
@@ -500,6 +504,8 @@ def test_pdf_click_resets_sidebar_and_allows_consecutive_underlines(source_task,
         return any("data-rm-active-annotation=" in h.value for h in app.html)
 
     event("annotation", first.annotation_id)
+    assert active()
+    event("reader_action", {"type": "clear", "paper": "paper:other"})
     assert active()
     event("reader_action", {"type": "clear", "paper": viewer})
     assert not active()
