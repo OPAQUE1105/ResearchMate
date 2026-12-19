@@ -431,3 +431,76 @@ def test_evidence_note_is_editable_and_searches_locally_without_model_disclosure
     assert "cedar" in payload and "私密备注不可外发" not in payload and "Test sentence" not in payload
     db.delete_task(task.task_id)
     assert db.evidence_notes(task.task_id) == {}
+
+
+def test_from_uploaded_pdf_to_word_without_confirming_by_download(setup_live):
+    from io import BytesIO
+    from docx import Document
+    from review.exporter import export_draft_docx, export_docx
+    import pymupdf
+
+    task, _, post = setup_live
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Unrelated page contains no selected evidence.")
+        pdf.new_page().insert_text((72, 72), "Compiler feedback improved test pass rates.")
+        pdf.new_page().insert_text((72, 72), "Compiler feedback is evaluated on multiple benchmarks.")
+        content = pdf.tobytes()
+
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+    app.button(key="workspace-nav:sources").click().run()
+    app.file_uploader[0].set_value(("compiler-study.pdf", content, "application/pdf")).run()
+    _click(app, "导入 PDF")
+    _click(app, "打开")
+    app.number_input[0].set_value(2).run()
+    next(t for t in app.text_area if t.label == "选取的原文").set_value(
+        "Compiler feedback improved test pass rates.")
+    _click(app, "保存证据")
+    ref = db.load_task(task.task_id).evidence[-1].evidence_id
+    app.text_area(key=f"evidence-note:reader:{task.task_id}:{ref}:text").set_value(
+        "课程验收标签 cedar 私人备注")
+    _click(app, "保存备注")
+    assert db.evidence_notes(task.task_id)[(task.task_id, ref)] == "课程验收标签 cedar 私人备注"
+
+    app.button(key="workspace-nav:writing").click().run()
+    app.text_area(key=f"writing:{task.task_id}:intent").set_value("写实验结果，不写综述").run()
+    post.return_value.json.return_value["choices"][0]["message"]["content"] = '{"terms":["compiler"]}'
+    app.text_input(key=f"writing:{task.task_id}:search:q").set_value("cedar")
+    _click(app, "搜索")
+    assert "私人备注" not in post.call_args.kwargs["json"]["messages"][0]["content"]
+    app.checkbox(key=f"writing:{task.task_id}:pick:{ref}").check().run()
+    post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
+        {"claims": [{"claim": "编译器反馈提高了测试通过率。", "english": "Compiler feedback improved the test pass rate.",
+                     "evidence_ids": [ref]}]}
+    )
+    _click(app, "生成草稿")
+    original = db.load_task(task.task_id).drafts[-1]
+    assert original.status == "pending" and original.evidence_ids == (ref,)
+    sent = post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert "Compiler feedback improved test pass rates." in sent
+    assert "Unrelated page" not in sent and "私人备注" not in sent
+
+    app.button(key=f"writing:{task.task_id}:locate:cited:{ref}").click().run()
+    assert any("第 2 页" in caption.value for caption in app.caption)
+    assert app.session_state["workspace_page"] == "写作" and app.segmented_control[0].value == "write"
+    assert any('data-rm-pdf-target=' in item.value for item in app.html)
+    version_one = export_draft_docx(task.task_id, original.draft_id, original.version)
+    assert db.load_task(task.task_id).drafts[-1].status == "pending"
+    assert "BibTeX 键：" in "\n".join(p.text for p in Document(BytesIO(version_one)).paragraphs)
+
+    next(t for t in app.text_area if t.label == "中文").set_value("实验中，编译器反馈提高了测试通过率。").run()
+    assert next(b for b in app.get("download_button") if b.label == "下载本段 Word").proto.disabled
+    _click(app, "保存修改")
+    changed = db.load_task(task.task_id).drafts[-1]
+    assert changed.draft_id == original.draft_id and changed.version == original.version + 1
+    assert changed.english == original.english and changed.status == "pending"
+    _click(app, "确认这段")
+    assert db.load_task(task.task_id).drafts[-1].status == "approved"
+
+    app.segmented_control[0].set_value("export").run()
+    _click(app, "确认本次正文")
+    assert any(b.label == "下载 Word" for b in app.get("download_button"))
+    document = Document(export_docx(task.task_id, db.DATA_DIR / "exports" / "test-flow.docx"))
+    words = "\n".join(p.text for p in document.paragraphs)
+    assert changed.claim in words and original.english in words
+    assert "BibTeX 键：" in words and "私人备注" not in words
+    assert post.call_count == 2

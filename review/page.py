@@ -1,5 +1,4 @@
 """逐条对照证据审核观点，并确认当前导出范围。"""
-from dataclasses import replace
 from html import escape
 import json
 from pathlib import Path
@@ -17,35 +16,7 @@ from literature.pdf_parser import open_paper_pdf
 from review import approval
 from review.exporter import export_docx, export_draft_docx
 
-_STATUS = {"pending": "待审", "approved": "已批准", "rejected": "已拒绝"}
-_KIND = {"summary": "摘要", "synthesis": "段落"}
-
-
-
-def _select_evidence(st, draft, sources):
-    refs = [ref for ref in draft.evidence_ids if ref in sources]
-    if len(refs) != len(draft.evidence_ids):
-        st.warning("部分证据已失效。请重新关联当前版本的证据。")
-    if not refs:
-        return None
-
-    key = f"review-pdf:{draft.draft_id}:{draft.version}"
-    numbers = {ref: number for number, ref in enumerate(draft.evidence_ids, 1)}
-
-    def evidence_label(ref):
-        paper, item = sources[ref]
-        location = f"第 {item.page} 页" if item.page else "摘要"
-        return f"证据 {numbers[ref]} · {location} · {paper.title}"
-
-    selected = st.selectbox("定位关联证据", refs, format_func=evidence_label, key=f"{key}:source")
-    paper, item = sources[selected]
-    st.caption(f"{paper.title} · 第 {item.page} 页" if item.page else paper.title)
-    with st.expander("查看摘录", expanded=item.page is None):
-        st.write(item.text)
-    jump_key = f"{key}:jump"
-    if item.page is not None and st.button("回到证据位置", key=f"{key}:return"):
-        st.session_state[jump_key] = st.session_state.get(jump_key, 0) + 1
-    return selected, paper, item, st.session_state.get(jump_key, 0)
+_STATUS = {"pending": "待确认", "approved": "已确认", "rejected": "不采用"}
 
 
 def render_pdf(st, task_id, paper, page_number, *, item=None, jump=0):
@@ -95,67 +66,29 @@ def show_pdf(st, task_id, source) -> None:
     render_pdf(st, task_id, paper, item.page, item=item, jump=jump)
 
 
-def _confirm_draft_download(task_id, shown):
-    """A download confirms only the exact saved draft shown by the download button."""
-    def apply(latest):
-        current = next((d for d in latest.drafts if d.draft_id == shown.draft_id), None)
-        if current != shown:
-            raise PermissionError("草稿已变更，请重新打开当前版本。")
-        return approval.review_draft(latest, shown.draft_id, approve=True)
-    db.update_task(task_id, apply)
-
-
-def _draft_editor(st, task, draft, sources, labels) -> None:
-    key = f"review-edit:{draft.draft_id}:{draft.version}"
-    text = st.text_area("段落正文", draft.claim, height=160, key=key + ":text")
-    english = st.text_area("English", draft.english, height=160, key=key + ":en") if draft.english else ""
-    refs = tuple(st.multiselect("关联证据", list(labels),
-                               default=[ref for ref in draft.evidence_ids if ref in labels],
-                               format_func=labels.get, key=key + ":refs"))
-    dirty = (text.strip(), refs, english.strip()) != (draft.claim, draft.evidence_ids, draft.english)
-    stale = not draft.evidence_ids or any(ref not in sources for ref in draft.evidence_ids)
-
-    def confirmed():
-        try:
-            _confirm_draft_download(task.task_id, draft)
-        except (ValueError, KeyError, OSError, RuntimeError, PermissionError) as error:
-            st.session_state[key + ":notice"] = str(error)
-
-    if message := st.session_state.pop(key + ":notice", None):
-        st.warning(message)
+def draft_download(st, task, draft, *, disabled=False, key):
     data = b""
-    if dirty:
-        st.warning("还有未保存的修改。请先保存，再导出这段的新版本。")
-    elif not stale:
+    if not disabled:
         try:
             data = export_draft_docx(task.task_id, draft.draft_id, draft.version)
         except (ValueError, KeyError, OSError, RuntimeError, PermissionError) as error:
-            st.warning(f"暂时无法导出：{error}")
-    st.download_button("导出当前版本", data, f"ResearchMate-{draft.draft_id[:8]}-v{draft.version}.docx",
+            st.warning(f"暂时无法下载：{error}")
+    st.download_button("下载本段 Word", data, f"ResearchMate-{draft.draft_id[:8]}-v{draft.version}.docx",
                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                       type="primary", width="stretch", disabled=not data, on_click=confirmed,
+                       width="stretch", disabled=not data, on_click="ignore",
                        key=key + ":download",
-                       help="下载当前这段，并标记它已确认；不会确认或导出其他段落。")
-    save, reject = st.columns(2)
-    if save.button("保存修改", key=key + ":save", disabled=not dirty):
-        try:
-            updated = approval.edit_draft(task, draft.draft_id, text, refs)
-            if english.strip() != draft.english:
-                if not english.strip():
-                    raise ValueError("请保留英文段落。")
-                current = next(d for d in updated.drafts if d.draft_id == draft.draft_id)
-                replacement = replace(current, english=english.strip(), version=max(current.version, draft.version + 1),
-                                      status="pending")
-                updated = replace(updated, drafts=[replacement if d.draft_id == draft.draft_id else d for d in updated.drafts],
-                                  approvals=[a for a in updated.approvals if a.draft_id not in (None, draft.draft_id)])
-            if updated != task:
-                db.save_task(updated)
-                st.rerun()
-        except (ValueError, OSError, RuntimeError) as error:
-            st.warning(str(error))
-    if reject.button("不采用本段", key=key + ":reject", disabled=dirty):
-        db.save_task(approval.review_draft(task, draft.draft_id, approve=False))
-        st.rerun()
+                       help="只下载当前已保存段落，不会确认它，也不会改变其他段落的状态。")
+
+
+def _continue_current(task, draft_id):
+    navigate("写作")
+    key = f"writing:{task.task_id}"
+    st.session_state[key + ":active-draft"] = draft_id
+    st.session_state.pop(key + ":draft-choice", None)
+    selected = next(d.evidence_ids for d in task.drafts if d.draft_id == draft_id)
+    st.session_state[key + ":selected"] = list(selected)
+    for item in task.evidence:
+        st.session_state[f"{key}:pick:{item.evidence_id}"] = item.evidence_id in selected
 
 
 def _export_panel(st, task) -> None:
@@ -171,8 +104,9 @@ def _export_panel(st, task) -> None:
             st.caption(f"观点 {number} · {_STATUS[draft.status]} · 版本 {draft.version}")
             st.write(draft.claim)
     if pending:
-        st.info(f"还有 {pending} 条正文观点待审。全部批准后可确认导出。")
-        st.button("继续审核", type="primary", on_click=navigate, args=("review",))
+        st.info(f"还有 {pending} 段没有确认。可以回到该段落核对证据、确认后再导出整篇。")
+        first = next(d for d in included if d.status != "approved")
+        st.button("回到待确认段落", type="primary", on_click=_continue_current, args=(task, first.draft_id))
         return
     if not approval.can_export(task):
         if st.button("确认本次正文", type="primary"):
@@ -187,49 +121,11 @@ def _export_panel(st, task) -> None:
                            on_click="ignore", type="primary")
 
 
-def render_panel(task_id: str, *, exporting=False):
-
+def render(task_id: str) -> None:
+    """Full-document export only; individual review happens on each writing draft."""
     task = db.load_task(task_id)
     refreshed = approval.invalidate_stale(task)
     if refreshed != task:
         task = db.save_task(refreshed)
-        st.warning("部分审批已失效，请重新核对来源。")
-    if exporting:
-        _export_panel(st, task)
-        return
-
-    source = None
-    sources = {}
-    labels = {}
-    for item in task.evidence:
-        try:
-            paper, evidence = resolve_evidence(task, item.evidence_id)
-        except (KeyError, ValueError, OSError):
-            continue
-        location = f"第 {evidence.page} 页" if evidence.page else "摘要"
-        sources[item.evidence_id] = paper, evidence
-        labels[item.evidence_id] = f"{paper.title} · {location} · {evidence.text[:80]}"
-
-    if task.drafts:
-        drafts = {draft.draft_id: draft for draft in task.drafts}
-        first_pending = next((i for i, d in enumerate(task.drafts) if d.status == "pending"), 0)
-        selected = st.selectbox(
-            "当前段落", list(drafts), index=first_pending, key=f"review-draft:{task_id}",
-            format_func=lambda ref: f"{_STATUS[drafts[ref].status]} · "
-                                    f"{_KIND[drafts[ref].kind]} · {drafts[ref].claim[:50]}",
-        )
-        draft = drafts[selected]
-        st.caption(f"{_STATUS[draft.status]} · 版本 {draft.version}")
-        source = _select_evidence(st, draft, sources)
-        _draft_editor(st, task, draft, sources, labels)
-    else:
-        st.info("还没有草稿。请先在写作页保存一个段落。")
-        st.button("开始写作", on_click=navigate, args=("写作",))
-    return source
-
-
-def render(task_id: str) -> None:
-    """Standalone entry point for callers outside the integrated reader."""
-    source = render_panel(task_id)
-    if source:
-        show_pdf(st, task_id, source)
+        st.warning("部分确认已失效，请重新核对来源。")
+    _export_panel(st, task)

@@ -2,7 +2,6 @@
 import json
 from dataclasses import asdict, replace
 from functools import partial
-from pathlib import Path
 
 from core import database as db, rehearsal, rehearsal_ui
 from core.navigation import navigate, review_button
@@ -10,7 +9,7 @@ from core.models import Task
 from literature import reading, reading_ui, notes_ui
 from literature.evidence import distinct_evidence, resolve_evidence
 from generation import live_ui, live
-from review import page as review_page
+from review import approval, page as review_page
 from literature.page import _selection as _pdf_selection
 from generation.prompts import build_request
 from generation.qwen_client import generate
@@ -263,23 +262,6 @@ def _writing_source(st, task, key, ref):
         review_page.show_pdf(st, task.task_id, (ref, paper, item, st.session_state[key + ":source-jump"]))
 
 
-def _writing_review(st, task, view):
-    if task.mode == "mock":
-        rehearsal_ui.review(task.task_id)
-        return
-    if view == "export":
-        review_page.render_panel(task.task_id, exporting=True)
-        return
-    with st.container(key="rm-pdf-workspace"):
-        st.html(Path(__file__).parent.parent / "literature" / "reader.html")
-        _pdf_selection(key="rm-writing-review-selection", height=0)
-        reader, controls = st.columns([3, 1.25], gap="small")
-        with controls, st.container(key="rm-reader-review", border=False):
-            source = review_page.render_panel(task.task_id)
-        with reader, st.container(key="rm-reader-document"):
-            review_page.show_pdf(st, task.task_id, source)
-
-
 def _pending_evidence(st, key, ids, label, evidence, papers, *, ai):
     if not ids:
         return
@@ -293,7 +275,7 @@ def _pending_evidence(st, key, ids, label, evidence, papers, *, ai):
 
 
 def _paragraph_workspace(st, task, key, label, evidence, papers, saved, *, ai):
-    st.subheader("写作草稿")
+    st.subheader("当前段落")
     active = st.session_state.get(key + ":active-draft")
     options = {d.draft_id: d for d in task.drafts}
     if key + ":active-draft" not in st.session_state:
@@ -314,28 +296,42 @@ def _paragraph_workspace(st, task, key, label, evidence, papers, saved, *, ai):
 
     if options:
         choices = [None, *options]
-        st.selectbox("历史草稿", choices, index=choices.index(active) if active in choices else 0,
+        st.selectbox("切换段落", choices, index=choices.index(active) if active in choices else 0,
                      format_func=lambda ref: options[ref].claim[:65] if ref else "选择历史草稿",
                      key=key + ":draft-choice", on_change=open_saved)
     selected_refs = _selected_evidence(st, key, evidence, papers)
     if active not in options:
         st.info("填写写作意图并选择证据，生成的段落将在这里显示。"
-                if ai else "你保存的观点会显示在这里。")
+                if ai else "你保存的段落会显示在这里。")
         _pending_evidence(st, key, selected_refs, label, evidence, papers, ai=ai)
         return
     draft = options[active]
-    stale = any(ref not in evidence or evidence[ref].paper_id not in papers
-                or evidence[ref].paper_version != papers[evidence[ref].paper_id].version
-                for ref in draft.evidence_ids)
+    status = {"pending": "待确认", "approved": "已确认", "rejected": "不采用"}[draft.status]
+    valid_refs = tuple(ref for ref, item in evidence.items()
+                       if item.paper_id in papers and item.paper_version == papers[item.paper_id].version)
+    stale = not draft.evidence_ids or any(ref not in valid_refs for ref in draft.evidence_ids)
     pending_refs = tuple(ref for ref in selected_refs if ref not in draft.evidence_ids)
+    editor_key = f"{key}:{draft.draft_id}:{draft.version}"
     with st.container(border=True):
-        text = st.text_area("中文", value=draft.claim, height=190,
-                           key=f"{key}:{draft.draft_id}:{draft.version}", disabled=stale)
-        english = st.text_area("English", value=draft.english, height=190,
-                               key=f"{key}:{draft.draft_id}:{draft.version}:en", disabled=stale,
+        st.caption(f"{status} · v{draft.version}")
+        text = st.text_area("中文", value=draft.claim, height=190, key=editor_key)
+        english = st.text_area("English", value=draft.english, height=190, key=editor_key + ":en",
                                placeholder=("这份草稿尚无英文，可手动填写或补生成英文。"
                                             if ai else "在这里填写英文；也可切换到 AI 写补生成。"))
-        changed = (text.strip(), english.strip()) != (draft.claim, draft.english)
+        with st.expander(f"已引用（{len(draft.evidence_ids)} 条）", expanded=stale):
+            if stale:
+                st.warning("有证据已经失效，请重选后保存，再确认这段。")
+            for ref in draft.evidence_ids:
+                if ref not in evidence or evidence[ref].paper_id not in papers:
+                    st.caption("此条证据已不可用。")
+                    continue
+                st.caption(label(ref))
+                _source_button(st, key, ref, evidence, papers, "cited")
+                st.text(evidence[ref].text)
+            current = [ref for ref in draft.evidence_ids if ref in valid_refs]
+            refs = tuple(st.multiselect("调整本段引用", valid_refs, default=current, format_func=label,
+                                        key=editor_key + ":refs"))
+        changed = (text.strip(), english.strip(), refs) != (draft.claim, draft.english, draft.evidence_ids)
         if ai and not draft.english:
             st.caption(f"补生成只向 {live.provider_label()} 发送已保存的中文和原已引用的证据，"
                        "不发送论文全文。新选证据需通过生成或对话修改加入。")
@@ -352,29 +348,39 @@ def _paragraph_workspace(st, task, key, label, evidence, papers, saved, *, ai):
                     saved("英文段落已补生成，草稿需重新审核。")
                 except (ValueError, RuntimeError, PermissionError) as error:
                     st.warning(str(error))
-        with st.expander(f"参考证据（{len(draft.evidence_ids)} 条）"):
-            for ref in draft.evidence_ids:
-                if ref not in evidence or evidence[ref].paper_id not in papers:
-                    st.caption("此条证据已不可用。")
-                    continue
-                st.caption(label(ref))
-                _source_button(st, key, ref, evidence, papers, "cited")
-                st.text(evidence[ref].text)
         _pending_evidence(st, key, pending_refs, label, evidence, papers, ai=ai)
-        actions, review_col = st.columns(2)
-        if actions.button("保存修改", disabled=not changed or stale):
+        if changed:
+            st.warning("还有未保存的修改；保存后需要重新确认。")
+        save_col, confirm_col, download_col = st.columns(3)
+        if save_col.button("保存修改", disabled=not changed, key=editor_key + ":save"):
             try:
-                if not text.strip() or (draft.english and not english.strip()):
+                claim, en = text.strip(), english.strip()
+                if not claim or (draft.english and not en):
                     raise ValueError("请输入完整段落。")
-                replacement = replace(draft, claim=text.strip(), english=english.strip(),
-                                      version=draft.version + 1, status="pending")
-                db.save_task(replace(task, drafts=[replacement if d.draft_id == draft.draft_id else d for d in task.drafts],
-                                     approvals=[a for a in task.approvals if a.draft_id not in (None, draft.draft_id)]))
-                saved("修改已保存。")
-            except (ValueError, RuntimeError) as error:
+                if not refs:
+                    raise ValueError("请至少选择一条有效证据。")
+                changed_task = approval.edit_draft(task, draft.draft_id, claim, refs)
+                current = next(d for d in changed_task.drafts if d.draft_id == draft.draft_id)
+                replacement = replace(current, english=en, version=draft.version + 1, status="pending")
+                db.save_task(replace(changed_task, drafts=[replacement if d.draft_id == draft.draft_id else d
+                                                           for d in changed_task.drafts],
+                                     approvals=[a for a in changed_task.approvals
+                                                if a.draft_id not in (None, draft.draft_id)]))
+                saved("已保存同一段的修改，待确认。")
+            except (ValueError, RuntimeError, PermissionError) as error:
                 st.error(str(error))
-        with review_col:
-            review_button(disabled=changed or stale, primary=False, draft_id=draft.draft_id)
+        if confirm_col.button("确认这段", type="primary", key=editor_key + ":confirm",
+                              disabled=changed or stale or draft.status == "approved"):
+            try:
+                db.save_task(approval.review_draft(task, draft.draft_id, approve=True))
+                saved("已确认这段，可纳入整篇导出。")
+            except (ValueError, RuntimeError, PermissionError) as error:
+                st.error(str(error))
+        with download_col:
+            review_page.draft_download(st, task, draft, disabled=changed or stale, key=editor_key)
+        if st.button("不采用本段", key=editor_key + ":reject", disabled=changed or draft.status == "rejected"):
+            db.save_task(approval.review_draft(task, draft.draft_id, approve=False))
+            saved("本段保留在历史中，不纳入整篇导出。")
     if stale:
         st.warning("部分原文来源版本已变化，请重新选择证据。")
         return
@@ -416,17 +422,24 @@ def render(task_id: str) -> None:
     st.title("写作")
     st.caption(f"{task.name}　·　{len(task.evidence)} 条证据　·　{len(task.drafts)} 条草稿")
     real = task.mode == "live"
-    stages = {"write": "写作", "review": "审核"}
-    if real:
-        stages["export"] = "导出"
+    stages = ({"write": "编辑与确认", "export": "整篇导出"} if real
+              else {"write": "写作", "review": "审核"})
     stage_key = key + ":view"
     if st.session_state.get(stage_key) not in stages:
         st.session_state[stage_key] = "write"
     view = st.segmented_control("写作流程", list(stages), format_func=stages.get,
                                 required=True, key=stage_key, label_visibility="collapsed")
-    if view in ("review", "export"):
-        _writing_review(st, task, view)
+    if view == "export":
+        review_page.render(task_id)
         return
+    if view == "review":
+        rehearsal_ui.review(task_id)
+        return
+    if real:
+        refreshed = approval.invalidate_stale(task)
+        if refreshed != task:
+            task = db.save_task(refreshed)
+            st.warning("部分确认因原文更新已失效，请重新核对。")
     if real:
         st.caption(f"{live.provider_label()} · 根据写作意图和选定原文辅助撰写。")
         if st.session_state.pop(key + ":usage_error", False):
