@@ -35,7 +35,7 @@ def render(task_id: str) -> None:
                 if any(a.draft_id is None for a in task.approvals):
                     st.caption("已保存最终批准记录，导出时将重新核验。")
             elif not task.papers:
-                st.info("从左侧「文献与证据」导入 PDF，或在下方载入三篇演示论文。")
+                st.info("从左侧「文献与证据」导入 PDF，然后保存原文证据。")
             else:
                 st.caption("通过「文献与证据」回查原文，再到「AI 写作」整理观点。")
             if task.consents:
@@ -68,13 +68,13 @@ def render(task_id: str) -> None:
                 mode = st.radio("任务模式", ["模拟", "真实"], horizontal=True)
                 if st.form_submit_button("创建并打开", type="primary", width="stretch"):
                     _switch(task_manager.create_task(name, mode="mock" if mode == "模拟" else "live").task_id)
-        with st.container(border=True):
-            st.subheader("课堂彩排")
-            st.caption("每次创建独立副本，原任务保持不变。")
-            if st.button("新建空白任务", width="stretch"):
-                _switch(task_manager.create_task("空白任务").task_id)
-            if st.button("打开单篇合成样例", width="stretch"):
-                _switch(rehearsal.create_sample().task_id)
-            if st.button("新建三篇完整样例", width="stretch"):
-                _switch(rehearsal.create_complete_sample().task_id)
-            st.caption("完整样例使用三篇本地 PDF，预置模拟综述和模拟批准。首次使用请按 README 下载论文。")
+        if task.mode == "mock":
+            with st.expander("课堂彩排", expanded=False):
+                st.caption("每次创建独立副本，原任务保持不变。")
+                if st.button("新建空白任务", width="stretch"):
+                    _switch(task_manager.create_task("空白任务").task_id)
+                if st.button("打开单篇合成样例", width="stretch"):
+                    _switch(rehearsal.create_sample().task_id)
+                if st.button("新建三篇完整样例", width="stretch"):
+                    _switch(rehearsal.create_complete_sample().task_id)
+                st.caption("完整样例使用三篇本地 PDF，预置模拟综述和模拟批准。首次使用请按 README 下载论文。")

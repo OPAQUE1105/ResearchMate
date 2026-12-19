@@ -167,7 +167,7 @@ def render(task_id: str) -> None:
             st.caption("生成或手写后会自动保存到当前任务。")
             return
         if real:
-            st.caption("已从本地数据库读取。请对照原文核实每条观点，正式审核与导出等待 D 接入。")
+            st.caption("已从本地数据库读取。请对照原文核实每条观点，可进入审核与导出页面逐条审批。")
         else:
             st.caption("离线审核仅导出综述。修改正文后需重新审核。")
         labels = {"pending": "待审核", "approved": "已批准", "rejected": "已拒绝"}
