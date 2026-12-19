@@ -12,7 +12,7 @@ from core import database
 from review import page as review
 from core.navigation import navigate
 from core.models import Evidence, Overview, Paper, Task
-from literature import reading, reading_ui
+from literature import reading, reading_ui, notes_ui
 from literature import pdf_parser
 from literature.evidence import DuplicateEvidenceError, create_evidence, distinct_evidence, resolve_evidence
 from literature.library import render_library, save_task
@@ -67,6 +67,7 @@ def excerpts(task_id: str) -> None:
     kind = category.radio("摘录类型", ["全部", "原句摘录", "整篇大意"], horizontal=True)
     records = []
     titles = {}
+    notes = database.evidence_notes(scope)
     for tid in tasks:
         if scope and scope != tid:
             continue
@@ -80,13 +81,14 @@ def excerpts(task_id: str) -> None:
             records.append((task, paper, item))
     source = middle.selectbox("来源论文", [None, *titles], format_func=lambda k: titles.get(k, "全部论文"))
     query, terms = reading_ui.search_box(database.load_task(scope or task_id), "index-search",
-                                         placeholder="搜索已保存摘录，例如代码生成的准确性")
+                                         placeholder="搜索论文、摘录或我的备注")
     matches = []
     for t, p, e in records:
         if source and source != e.paper_id:
             continue
         content = titles[e.paper_id] + " " + e.text
-        score = reading.rank(content, terms) if query else 1
+        user_note = notes.get((t.task_id, getattr(e, "evidence_id", "")), "")
+        score = reading.rank(content + " " + user_note, terms) if query else 1
         if score:
             matches.append((score, t, p, e))
     matches.sort(key=lambda row: -row[0])
@@ -112,35 +114,40 @@ def excerpts(task_id: str) -> None:
                 action.button("查看原文", key=f"excerpt-open:{task.task_id}:{item.evidence_id}",
                               disabled=stale, on_click=_open_excerpt, args=(task, item))
             st.html(f'<blockquote class="rm-quote">{escape(item.text)}</blockquote>')
+            if not note:
+                notes_ui.editor(task.task_id, item.evidence_id, notes, surface="index")
 
 
-def _saved_evidence_panel(task: Task, items: list[Evidence], key: str) -> None:
-    papers = {paper.paper_id: paper for paper in task.papers}
+def _saved_evidence_panel(task: Task, items: list[Evidence], key: str, paper: Paper, page: int) -> None:
+    valid_here = [e for e in items if e.page == page and e.paper_version == paper.version]
+    target = st.session_state.get(f"{key}:jump")
+    current = next((e for e in valid_here if e.evidence_id == target),
+                   valid_here[-1] if valid_here else None)
+    others = [e for e in items if e != current]
+    notes = database.evidence_notes(task.task_id)
+
+    def card(item):
+        with st.container(border=True):
+            location = "摘要" if item.page is None else f"PDF 第 {item.page} 页"
+            stale = item.paper_version != paper.version
+            st.caption(location + (" · 旧版证据" if stale else ""))
+            st.text(item.text)
+            if item.page is not None:
+                st.button("回到证据原页", key=f"{key}:open:{item.evidence_id}",
+                          on_click=_jump_to_evidence, args=(task, key, item.evidence_id),
+                          width="stretch", disabled=stale)
+            notes_ui.editor(task.task_id, item.evidence_id, notes, surface="reader")
+
     with st.container(key="rm-saved-evidence"):
-        st.subheader("已保存证据")
-        if not items:
-            st.caption("保存的原文会显示在这里。")
-        for item in items:
-            with st.container(border=True):
-                paper = papers.get(item.paper_id)
-                title = paper.title if paper else "来源缺失"
-                location = "摘要" if item.page is None else f"PDF 第 {item.page} 页"
-                version = f"v{item.paper_version}"
-                if paper and paper.version != item.paper_version:
-                    version += " · 旧版证据"
-                st.html(f"""
-                    <div class="rm-evidence-source">
-                      <strong>{escape(title)}</strong>
-                      <span>{escape(f'{location} · {version}')}</span>
-                    </div>
-                    <blockquote class="rm-quote">{escape(item.text)}</blockquote>
-                    """)
-                if item.page is not None:
-                    st.button(
-                        "回到证据原页", key=f"{key}:open:{item.evidence_id}",
-                        on_click=_jump_to_evidence, args=(task, key, item.evidence_id),
-                        width="stretch",
-                    )
+        st.subheader("当前证据")
+        if current:
+            card(current)
+        else:
+            st.caption("当前页没有已保存的原文摘录。")
+        if others:
+            with st.expander(f"其他证据（{len(others)} 条）", expanded=False):
+                for item in reversed(others):
+                    card(item)
 
 
 def _reader(task: Task, key: str, preview: bool) -> tuple[Paper, int] | None:
@@ -182,17 +189,17 @@ def _reader(task: Task, key: str, preview: bool) -> tuple[Paper, int] | None:
             st.error(f"无法显示这篇论文：{error}")
             return
 
-    tool = st.radio("摘录方式", ["原句摘录", "整篇大意", "AI 找原句"], horizontal=True,
-                    label_visibility="collapsed", key=f"{key}:tool")
+    tool = st.radio("阅读工具", ["原句摘录", "整篇大意", "AI 找原句"], horizontal=True,
+                    key=f"{key}:tool")
     if tool == "整篇大意":
         reading_ui.overview(task, paper)
         return paper, page
     if tool == "AI 找原句":
         reading_ui.find_sentences(task, paper)
         return paper, page
-    _excerpt_form(task, paper, page, original, key, preview)
     _saved_evidence_panel(task, [e for e in distinct_evidence(task.evidence)
-                                 if e.paper_id == selected], key)
+                                 if e.paper_id == selected], key, paper, page)
+    _excerpt_form(task, paper, page, original, key, preview)
     if task.evidence:
         st.button("用证据写作", icon=":material/edit_note:", width="stretch",
                   on_click=navigate, args=("写作",))
@@ -229,16 +236,17 @@ def _match_selection(original: str, selected: str) -> str:
 
 
 def _excerpt_form(task: Task, paper: Paper, page: int, original: str, key: str, preview: bool) -> None:
-    st.caption("在 PDF 中选中一段文字，原文和页码会自动填入。跨页内容请分开摘录。")
-    if original.strip():
-        with st.expander(f"查看第 {page} 页纯文本"):
-            st.code(original, language=None, wrap_lines=True, height=300)
+    st.subheader("添加原文摘录")
+    st.caption("在 PDF 选中文字，或把原文粘贴到下面。")
     form_key = f"{key}:excerpt:{paper.paper_id}:{paper.version}:{page}"
     with st.form(form_key, border=False):
         selected_page = st.text_input("摘录所在页", str(page), key=f"{form_key}:source")
         excerpt = st.text_area("选取的原文", height=135, placeholder="在 PDF 中选择文字，或粘贴原文…",
                                key=f"{form_key}:text")
         submitted = st.form_submit_button("保存证据", type="primary", width="stretch")
+    if original.strip():
+        with st.expander(f"查看第 {page} 页纯文本"):
+            st.code(original, language=None, wrap_lines=True, height=300)
     if not submitted:
         return
     try:
@@ -254,6 +262,8 @@ def _excerpt_form(task: Task, paper: Paper, page: int, original: str, key: str, 
     except (KeyError, ValueError, RuntimeError) as error:
         st.error(f"无法保存证据：{error}")
     else:
+        st.session_state[f"{key}:jump"] = item.evidence_id
+        st.session_state[f"{key}:jump-count"] = st.session_state.get(f"{key}:jump-count", 0) + 1
         st.session_state[f"{key}:notice"] = ("success", f"已保存证据，来源为 PDF 第 {page} 页。")
         st.rerun()
 

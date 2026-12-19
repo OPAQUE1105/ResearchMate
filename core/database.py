@@ -44,6 +44,10 @@ def init_db(path: Path = DATA_DIR / "researchmate.sqlite3") -> None:
             CREATE TABLE IF NOT EXISTS uploads (
                 task_id TEXT, path TEXT, PRIMARY KEY(task_id, path)
             );
+            CREATE TABLE IF NOT EXISTS evidence_notes (
+                task_id TEXT NOT NULL, evidence_id TEXT NOT NULL,
+                note TEXT NOT NULL, PRIMARY KEY(task_id, evidence_id)
+            );
         """)
     _path = path
 
@@ -78,6 +82,38 @@ def load_task(task_id: str) -> Task:
         return _read(conn, task_id)
 
 
+def evidence_notes(task_id: str | None = None) -> dict[tuple[str, str], str]:
+    """Private local notes stay outside provenance, consent and exported snapshots."""
+    with _connect(_path) as conn:
+        if task_id is None:
+            rows = conn.execute("SELECT task_id, evidence_id, note FROM evidence_notes").fetchall()
+        else:
+            rows = conn.execute("SELECT task_id, evidence_id, note FROM evidence_notes WHERE task_id=?",
+                                (task_id,)).fetchall()
+    return {(tid, eid): note for tid, eid, note in rows}
+
+
+def save_evidence_note(task_id: str, evidence_id: str, note: str, *, expected: str) -> None:
+    if not isinstance(note, str) or len(note) > 1200:
+        raise ValueError("备注最多 1200 字。")
+    note = note.strip()
+    with _connect(_path, write=True) as conn:
+        task = _read(conn, task_id)
+        if not any(e.evidence_id == evidence_id for e in task.evidence):
+            raise ValueError("原文证据已不存在。")
+        row = conn.execute("SELECT note FROM evidence_notes WHERE task_id=? AND evidence_id=?",
+                           (task_id, evidence_id)).fetchone()
+        if (row[0] if row else "") != expected:
+            raise RuntimeError("这条备注已在其他窗口修改，请刷新后再编辑。")
+        if note:
+            conn.execute("""
+                INSERT INTO evidence_notes (task_id, evidence_id, note) VALUES (?, ?, ?)
+                ON CONFLICT(task_id, evidence_id) DO UPDATE SET note=excluded.note
+            """, (task_id, evidence_id, note))
+        else:
+            conn.execute("DELETE FROM evidence_notes WHERE task_id=? AND evidence_id=?", (task_id, evidence_id))
+
+
 def source_path(relative: str) -> Path:
     """只接受两个项目子目录内的 PDF，拒绝越界和重定向路径。"""
     name = Path(relative)
@@ -110,6 +146,11 @@ def _write(conn: sqlite3.Connection, task: Task, old: Task | None) -> Task:
         INSERT INTO tasks VALUES (?, ?, ?)
         ON CONFLICT(task_id) DO UPDATE SET name=excluded.name, snapshot=excluded.snapshot
     """, (saved.task_id, saved.name, json.dumps(asdict(saved), ensure_ascii=False)))
+    if old:
+        current_ids = {item.evidence_id for item in saved.evidence}
+        conn.executemany("DELETE FROM evidence_notes WHERE task_id=? AND evidence_id=?",
+                         ((task.task_id, item.evidence_id) for item in old.evidence
+                          if item.evidence_id not in current_ids))
     return saved
 
 
@@ -145,6 +186,7 @@ def _delete(task_id: str) -> list[str]:
             raise KeyError(task_id)
         paths = [row[0] for row in conn.execute("SELECT path FROM uploads WHERE task_id=?", (task_id,))]
         conn.execute("DELETE FROM uploads WHERE task_id=?", (task_id,))
+        conn.execute("DELETE FROM evidence_notes WHERE task_id=?", (task_id,))
         return paths
 
 

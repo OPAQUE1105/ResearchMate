@@ -97,7 +97,7 @@ def test_review_page(local_store):
     from review.page import _confirm_draft_download
     _confirm_draft_download(task.task_id, draft)
     app.get("segmented_control")[0].set_value("export").run()
-    next(b for b in app.button if b.label == "批准当前综述并允许导出").click().run()
+    next(b for b in app.button if b.label == "确认本次正文").click().run()
     assert not app.exception and not app.error
     assert any(b.label == "下载 Word" for b in app.get("download_button"))
 
@@ -152,7 +152,7 @@ def test_review_full_pdf_and_unsaved_edits(local_store, monkeypatch):
     assert target()["id"] != first["id"]
     assert target()["page"] == 2
 
-    next(field for field in app.text_area if field.label == "观点正文").set_value("修订观点").run()
+    next(field for field in app.text_area if field.label == "段落正文").set_value("修订观点").run()
     assert any("未保存" in warning.value for warning in app.warning)
     assert next(b for b in app.get("download_button") if b.label == "导出当前版本").proto.disabled
     saved = db.load_task(task.task_id).drafts[0]
@@ -212,7 +212,7 @@ def test_task_library_read_review_export(local_store):
     _confirm_draft_download(task.task_id, shown)
     app.run()
     app.segmented_control[0].set_value("export").run()
-    click("批准当前综述并允许导出")
+    click("确认本次正文")
     assert app.get("download_button")[0].label == "下载 Word"
 
 
