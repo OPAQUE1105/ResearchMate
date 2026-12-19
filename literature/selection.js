@@ -18,6 +18,8 @@ export default function install() {
           background:rgba(255,224,63,.52); mix-blend-mode:multiply;
           border-radius:2px;
         }
+        .rm-underline-layer { position:absolute; inset:0; pointer-events:none; z-index:11; }
+        .rm-underline { position:absolute; height:2px; background:#335cd1; transform:translateY(-2px); }
       `;
       doc.head.append(style);
       // The viewer recentres on the annotation every time its width changes.
@@ -43,10 +45,58 @@ export default function install() {
       doc.addEventListener('scroll',()=>{if(restoring) restore();else remember()},true);
       for(const name of ['wheel','pointerdown','touchstart','keydown']) doc.addEventListener(name,release,true);
       let appliedTarget = "";
+      let rawTarget, target;
+      let desiredUnderlines = new Map();
+      const shownUnderlines = new Map();
+      const syncUnderlines = () => {
+        for (const [number, shown] of shownUnderlines) {
+          if (!desiredUnderlines.has(number) || !shown.layer.isConnected) {
+            shown.layer.remove();
+            shownUnderlines.delete(number);
+          }
+        }
+        for (const [number, {marks, signature}] of desiredUnderlines) {
+          const page = doc.getElementById(`canvas_page_${number}`)?.closest('.page');
+          const shown = shownUnderlines.get(number);
+          if (shown && shown.layer.parentElement === page && shown.signature === signature) continue;
+          shown?.layer.remove();
+          shownUnderlines.delete(number);
+          if (!page) continue;
+          const layer = doc.createElement('div');
+          layer.className = 'rm-underline-layer';
+          layer.setAttribute('aria-hidden', 'true');
+          for (const [x, y, width, height] of marks) {
+            const line = doc.createElement('div');
+            line.className = 'rm-underline';
+            Object.assign(line.style, {
+              left: `${x * 100}%`, top: `${Math.min(1, y + height) * 100}%`,
+              width: `${width * 100}%`
+            });
+            layer.appendChild(line);
+          }
+          page.appendChild(layer);
+          shownUnderlines.set(number, {layer, signature});
+        }
+      };
       const locate = () => {
-        const marker = root.querySelector('[data-rm-pdf-target]');
-        if (!marker) return;
-        const target = JSON.parse(marker.dataset.rmPdfTarget);
+        const raw = root.querySelector('[data-rm-pdf-target]')?.dataset.rmPdfTarget;
+        if (raw !== rawTarget) {
+          rawTarget = raw;
+          target = raw && JSON.parse(raw);
+          const byPage = new Map();
+          for (const {page, marks} of target?.underlines ?? []) {
+            if (!Number.isInteger(page) || page < 1 || !Array.isArray(marks)) continue;
+            const valid = marks.filter(rect => Array.isArray(rect) && rect.length === 4 &&
+              rect.every(Number.isFinite) && rect[2] > 0 && rect[3] > 0);
+            if (!valid.length) continue;
+            if (!byPage.has(page)) byPage.set(page, []);
+            byPage.get(page).push(...valid);
+          }
+          desiredUnderlines = new Map(Array.from(byPage, ([page, marks]) =>
+            [page, {marks, signature: JSON.stringify(marks)}]));
+        }
+        syncUnderlines();
+        if (!target) return;
         const token = JSON.stringify(target.id);
         const page = doc.getElementById(`canvas_page_${target.page}`)?.closest('.page');
         if (!page) return;

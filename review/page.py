@@ -19,25 +19,34 @@ from review.exporter import export_docx, export_draft_docx
 _STATUS = {"pending": "待确认", "approved": "已确认", "rejected": "不采用"}
 
 
-def render_pdf(st, task_id, paper, page_number, *, item=None, jump=0):
-    """Keep one viewer per source version. Navigation and highlights are handled in the browser."""
+def _rect_marks(page, text):
+    excerpt = " ".join(text.split())
+    rectangles = page.search_for(excerpt)
+    if not rectangles:
+        rectangles = page.search_for(excerpt, flags=pymupdf.TEXTFLAGS_SEARCH & ~pymupdf.TEXT_DEHYPHENATE)
+    if not rectangles and "- " in excerpt:
+        rectangles = page.search_for(excerpt.replace("- ", ""))
+    marks = []
+    for rectangle in rectangles:
+        bounds = rectangle * page.rotation_matrix
+        marks.append([bounds.x0 / page.rect.width, bounds.y0 / page.rect.height,
+                      bounds.width / page.rect.width, bounds.height / page.rect.height])
+    return marks
+
+
+def render_pdf(st, task_id, paper, page_number, *, item=None, jump=0, annotations=()):
+    """Keep one PDF viewer per source version, with separate citation highlights and underlines."""
     try:
         with open_paper_pdf(paper) as document:
             page = document[page_number - 1]
-            marks = []
-            if item:
-                excerpt = " ".join(item.text.split())
-                rectangles = page.search_for(excerpt)
-                if not rectangles:
-                    rectangles = page.search_for(
-                        excerpt, flags=pymupdf.TEXTFLAGS_SEARCH & ~pymupdf.TEXT_DEHYPHENATE
-                    )
-                if not rectangles and "- " in excerpt:
-                    rectangles = page.search_for(excerpt.replace("- ", ""))
-                for rectangle in rectangles:
-                    bounds = rectangle * page.rotation_matrix
-                    marks.append([bounds.x0 / page.rect.width, bounds.y0 / page.rect.height,
-                                  bounds.width / page.rect.width, bounds.height / page.rect.height])
+            marks = _rect_marks(page, item.text) if item else []
+            underlines = []
+            for note in annotations:
+                if (note.paper_id == paper.paper_id and note.paper_version == paper.version
+                        and 1 <= note.page <= len(document)):
+                    rects = _rect_marks(document[note.page - 1], note.text)
+                    if rects:
+                        underlines.append({"page": note.page, "marks": rects})
             pdf = document.tobytes(no_new_id=True)
     except (ValueError, IndexError):
         st.warning("原文无法读取，请在文献库中核对 PDF。")
@@ -47,13 +56,13 @@ def render_pdf(st, task_id, paper, page_number, *, item=None, jump=0):
         st.caption(f"已定位到第 {page_number} 页，可在「查看摘录」中对照。")
     viewer_key = f"paper:{task_id}:{paper.paper_id}:{paper.version}"
     target = {"id": [viewer_key, page_number, item.evidence_id if item else None, jump],
-              "page": page_number, "marks": marks}
+              "page": page_number, "marks": marks, "underlines": underlines}
     st.html(f'<span hidden data-rm-pdf-target="{escape(json.dumps(target), quote=True)}"></span>')
     pdf_viewer(pdf, height=820, render_text=True, pages_vertical_spacing=14,
                key=viewer_key)
 
 
-def show_pdf(st, task_id, source) -> None:
+def show_pdf(st, task_id, source, *, annotations=()) -> None:
     if source is None:
         st.info("为当前观点关联证据后，可在这里查看原文。")
         return
@@ -63,7 +72,7 @@ def show_pdf(st, task_id, source) -> None:
         st.caption("摘要证据")
         st.write(item.text)
         return
-    render_pdf(st, task_id, paper, item.page, item=item, jump=jump)
+    render_pdf(st, task_id, paper, item.page, item=item, jump=jump, annotations=annotations)
 
 
 def draft_download(st, task, draft, *, disabled=False, key):

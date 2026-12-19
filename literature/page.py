@@ -12,7 +12,7 @@ from core import database
 from review import page as review
 from core.navigation import navigate
 from core.models import Evidence, Overview, Paper, Task
-from literature import reading, reading_ui, notes_ui
+from literature import annotations, reading, reading_ui, notes_ui
 from literature import pdf_parser
 from literature.evidence import DuplicateEvidenceError, create_evidence, distinct_evidence, resolve_evidence
 from literature.library import render_library, save_task
@@ -150,6 +150,58 @@ def _saved_evidence_panel(task: Task, items: list[Evidence], key: str, paper: Pa
                     card(item)
 
 
+def _jump_annotation(key, item):
+    st.session_state[f"{key}:paper"] = item.paper_id
+    st.session_state[f"{key}:page:{item.paper_id}"] = item.page
+    st.session_state[f"{key}:annotation"] = item.annotation_id
+    st.session_state.pop(f"{key}:jump", None)
+    st.session_state[f"{key}:jump-count"] = st.session_state.get(f"{key}:jump-count", 0) + 1
+
+
+def _annotation_panel(task, paper, key, items):
+    current = st.session_state.get(f"{key}:annotation")
+    if not items:
+        return
+    with st.expander(f"阅读批注（{len(items)} 条）", expanded=any(a.annotation_id == current for a in items)):
+        st.caption("画线和备注仅保存在本机。点击「加入证据库」才会成为写作素材。")
+        order = sorted(reversed(items), key=lambda a: a.annotation_id != current)
+        for item in order:
+            with st.container(border=True):
+                evidence = annotations.matching_evidence(task, item)
+                st.caption(f"第 {item.page} 页" + (" · 已加入证据库" if evidence else " · 普通画线"))
+                st.text(item.text)
+                if item.note:
+                    st.caption("批注备注")
+                    st.text(item.note)
+                akey = f"{key}:annotation:{item.annotation_id}"
+                jump, promote = st.columns(2)
+                jump.button("回到画线处", key=akey + ":jump", on_click=_jump_annotation, args=(key, item))
+                if promote.button("加入证据库", key=akey + ":promote", disabled=evidence is not None,
+                                  help="原文和页码会成为证据；批注备注复制为仅本机检索的证据备注。"):
+                    try:
+                        annotations.promote(task.task_id, item.annotation_id)
+                    except (KeyError, ValueError, RuntimeError) as exc:
+                        st.error(str(exc))
+                    else:
+                        st.session_state[f"{key}:notice"] = ("success", "已加入证据库，普通批注仍保留。")
+                        st.rerun()
+                with st.popover("管理批注", key=akey + ":manage"):
+                    with st.form(akey + ":form"):
+                        note = st.text_area("编辑批注备注", value=item.note, max_chars=1200, key=akey + ":edit")
+                        if st.form_submit_button("保存批注备注"):
+                            try:
+                                annotations.update_note(task.task_id, item.annotation_id, note, expected=item.note)
+                            except (ValueError, RuntimeError) as error:
+                                st.warning(str(error))
+                            else:
+                                st.rerun()
+                    if st.button("删除画线批注", key=akey + ":remove",
+                                 help="只移除这条普通批注，已加入证据库的原文不会删除。"):
+                        annotations.delete(task.task_id, item.annotation_id)
+                        st.session_state.pop(f"{key}:annotation", None)
+                        st.rerun()
+
+
 def _reader(task: Task, key: str, preview: bool) -> tuple[Paper, int] | None:
     papers = {paper.paper_id: paper for paper in task.papers if paper.pdf_path}
     if not papers:
@@ -200,6 +252,8 @@ def _reader(task: Task, key: str, preview: bool) -> tuple[Paper, int] | None:
     _saved_evidence_panel(task, [e for e in distinct_evidence(task.evidence)
                                  if e.paper_id == selected], key, paper, page)
     _excerpt_form(task, paper, page, original, key, preview)
+    if not preview:
+        _annotation_panel(task, paper, key, annotations.for_paper(task.task_id, paper.paper_id, paper.version))
     if task.evidence:
         st.button("用证据写作", icon=":material/edit_note:", width="stretch",
                   on_click=navigate, args=("写作",))
@@ -207,14 +261,20 @@ def _reader(task: Task, key: str, preview: bool) -> tuple[Paper, int] | None:
 
 
 def _document(task, key, paper, page):
+    try:
+        marks = annotations.for_paper(task.task_id, paper.paper_id, paper.version)
+    except NotImplementedError:
+        marks = ()
     target = st.session_state.get(f"{key}:jump")
     item = next((e for e in task.evidence if e.evidence_id == target
                  and e.paper_id == paper.paper_id and e.paper_version == paper.version
                  and e.page == page), None)
     if item:
-        review.show_pdf(st, task.task_id, (target, paper, item, st.session_state[f"{key}:jump-count"]))
+        review.show_pdf(st, task.task_id, (target, paper, item, st.session_state[f"{key}:jump-count"]),
+                        annotations=marks)
         return
-    review.render_pdf(st, task.task_id, paper, page)
+    review.render_pdf(st, task.task_id, paper, page, jump=st.session_state.get(f"{key}:jump-count", 0),
+                      annotations=marks)
 
 
 def _match_selection(original: str, selected: str) -> str:
@@ -236,18 +296,21 @@ def _match_selection(original: str, selected: str) -> str:
 
 
 def _excerpt_form(task: Task, paper: Paper, page: int, original: str, key: str, preview: bool) -> None:
-    st.subheader("添加原文摘录")
-    st.caption("在 PDF 选中文字，或把原文粘贴到下面。")
+    st.subheader("标记原文")
+    st.caption("在 PDF 里选中文字。你可以只画线，也可以直接保存为证据。")
     form_key = f"{key}:excerpt:{paper.paper_id}:{paper.version}:{page}"
     with st.form(form_key, border=False):
         selected_page = st.text_input("摘录所在页", str(page), key=f"{form_key}:source")
         excerpt = st.text_area("选取的原文", height=135, placeholder="在 PDF 中选择文字，或粘贴原文…",
                                key=f"{form_key}:text")
-        submitted = st.form_submit_button("保存证据", type="primary", width="stretch")
+        annotation_note = st.text_input("批注备注（可选）", max_chars=1200, key=f"{form_key}:annotation-note") if not preview else ""
+        left, right = st.columns(2)
+        underline = left.form_submit_button("画线并保存批注", width="stretch") if not preview else False
+        submitted = right.form_submit_button("保存证据", type="primary", width="stretch")
     if original.strip():
         with st.expander(f"查看第 {page} 页纯文本"):
             st.code(original, language=None, wrap_lines=True, height=300)
-    if not submitted:
+    if not (submitted or underline):
         return
     try:
         if not selected_page.isdecimal() or int(selected_page) < 1:
@@ -255,6 +318,12 @@ def _excerpt_form(task: Task, paper: Paper, page: int, original: str, key: str, 
         page = int(selected_page)
         original = pdf_parser.read_paper_page(paper, page)
         excerpt = _match_selection(original, excerpt)
+        if underline:
+            mark = annotations.add(task.task_id, paper.paper_id, paper.version, page, excerpt, annotation_note)
+            st.session_state[f"{key}:annotation"] = mark.annotation_id
+            st.session_state[f"{key}:jump-count"] = st.session_state.get(f"{key}:jump-count", 0) + 1
+            st.session_state[f"{key}:notice"] = ("success", "已保存普通画线批注，未加入证据库。")
+            st.rerun()
         item = create_evidence(task, paper.paper_id, page, excerpt)
         save_task(replace(task, evidence=[*task.evidence, item]), preview)
     except DuplicateEvidenceError as error:

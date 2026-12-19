@@ -426,3 +426,44 @@ def test_reading_ai_overview_and_search(source_task, local_store, monkeypatch):
     click("搜索")
     assert {"编辑大意", "查看原文"} <= {b.label for b in app.button}
     assert post.call_count == 4
+
+
+def test_pdf_annotation_is_independent_until_promoted(source_task, local_store):
+    from html import unescape
+    import json
+    import re
+    from literature import annotations
+
+    source, task = source_task
+    paper = pdf_parser.import_paper(Task("Temp", "Sample"), task.papers[0], source)
+    task = database.save_task(replace(task, papers=[paper]))
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+
+    def click(label):
+        next(b for b in app.button if b.label == label).click().run()
+        assert not app.error and not app.exception
+
+    app.button(key="workspace-nav:sources").click().run()
+    click("打开")
+    app.number_input[0].set_value(3).run()
+    next(t for t in app.text_area if t.label == "选取的原文").set_value("A ball falls to the ground.")
+    next(t for t in app.text_input if t.label == "批注备注（可选）").set_value("个人提示：以后比较运动")
+    click("画线并保存批注")
+    assert not database.load_task(task.task_id).evidence
+    note, = annotations.for_paper(task.task_id, paper.paper_id, paper.version)
+    assert note.page == 3 and note.note == "个人提示：以后比较运动"
+    target = next(node.value for node in app.html if "data-rm-pdf-target=" in node.value)
+    payload = json.loads(unescape(re.search(r'data-rm-pdf-target="([^"]+)"', target)[1]))
+    assert not payload["marks"]
+    assert payload["page"] == 3 and payload["underlines"][0]["page"] == 3
+    assert payload["underlines"][0]["marks"]
+    with pdf_parser.open_paper_pdf(paper) as check:
+        assert len(check) == 3
+    click("加入证据库")
+    item, = database.load_task(task.task_id).evidence
+    assert item.page == 3 and item.text == note.text
+    assert database.evidence_notes(task.task_id)[(task.task_id, item.evidence_id)] == note.note
+    assert annotations.promote(task.task_id, note.annotation_id) == item.evidence_id
+    click("删除画线批注")
+    assert not annotations.for_paper(task.task_id, paper.paper_id, paper.version)
+    assert database.load_task(task.task_id).evidence == [item]
