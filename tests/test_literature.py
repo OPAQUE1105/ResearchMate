@@ -235,7 +235,7 @@ def test_replacing_pdf_preserves_the_old_file_and_invalidates_old_evidence(sourc
         resolve_evidence(task, item.evidence_id)
 
 
-def test_literature_search_add_verify_and_attach_through_the_page(source_task, monkeypatch):
+def test_literature_search_add_verify_and_attach_through_the_page(source_task, monkeypatch, local_store):
     source, _ = source_task
     monkeypatch.setattr(pdf_parser, "DATA_DIR", source.parent / "data")
     result = Metadata("Search title", "Ada Example", doi="10.1234/found")
@@ -259,7 +259,7 @@ def test_literature_search_add_verify_and_attach_through_the_page(source_task, m
     app.file_uploader[0].set_value((source.name, source.read_bytes(), "application/pdf")).run()
     next(button for button in app.button if button.label == "保存文献").click().run()
     assert not app.exception and not app.error
-    saved = app.session_state["literature:task:T01"].papers
+    saved = database.load_task(app.session_state["current_task"]).papers
     assert len(saved) == 1 and saved[0].version == 2 and saved[0].pdf_path
     assert saved[0].title == "Registered title" and saved[0].venue == "Journal"
     search.assert_called_once_with("A searchable paper")
@@ -268,7 +268,7 @@ def test_literature_search_add_verify_and_attach_through_the_page(source_task, m
     assert "First page has its own result." in app.code[0].value
 
 
-def test_literature_page_import_save_and_return_to_evidence(source_task, monkeypatch):
+def test_literature_page_import_save_and_return_to_evidence(source_task, monkeypatch, local_store):
     source, _ = source_task
     monkeypatch.setattr(pdf_parser, "DATA_DIR", source.parent / "data")
     monkeypatch.setattr(openalex, "search_papers", Mock(side_effect=RuntimeError("无法连接 OpenAlex。")))
@@ -303,7 +303,7 @@ def test_literature_page_import_save_and_return_to_evidence(source_task, monkeyp
     page.number_input[0].set_value(1).run()
     page.text_area[0].set_value("First page has its own result.")
     next(button for button in page.button if button.label == "保存证据").click().run()
-    assert len(page.selectbox) == 1
+    assert len([box for box in page.selectbox if box.label == "阅读论文"]) == 1
     assert sum(button.label == "回到证据原页" for button in page.button) == 2
     next(button for button in page.button if button.key == first_jump).click().run()
     assert not page.exception
@@ -316,10 +316,11 @@ def test_literature_page_import_save_and_return_to_evidence(source_task, monkeyp
     assert page.number_input[0].value == 3
 
 
-def test_literature_reads_saved_records_through_task_database(source_task, monkeypatch):
+def test_literature_reads_saved_records_through_task_database(source_task, monkeypatch, local_store):
     source, task = source_task
     monkeypatch.setattr(pdf_parser, "DATA_DIR", source.parent / "data")
-    monkeypatch.setattr(database, "load_task", lambda task_id: replace(task, task_id=task_id))
+    paper = pdf_parser.import_paper(Task("T1", "Example task"), task.papers[0], source)
+    database.save_task(replace(task, papers=[paper]))
     page = AppTest.from_file(ROOT / "app.py", default_timeout=10).run()
     page.sidebar.radio[0].set_value("文献与证据").run()
     next(button for button in page.button if button.label == "打开").click().run()
