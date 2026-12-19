@@ -418,8 +418,16 @@ def test_evidence_note_is_editable_and_searches_locally_without_model_disclosure
     task = db.save_task(task)
     app = _writing_app()
     field = f"evidence-note:writing:{task.task_id}:e:text"
+    app.button(key=field.removesuffix(":text") + ":edit").click().run()
     app.text_area(key=field).set_value("过滤词 cedar 私密备注不可外发")
     _click(app, "保存备注")
+    assert db.evidence_notes(task.task_id)[(task.task_id, "e")] == "过滤词 cedar 私密备注不可外发"
+    assert not any(t.key == field for t in app.text_area)
+    assert app.button(key=field.removesuffix(":text") + ":edit").label == "编辑备注"
+    app.button(key=field.removesuffix(":text") + ":edit").click().run()
+    app.text_area(key=field).set_value("这次没有保存")
+    _click(app, "取消")
+    assert not any(t.key == field for t in app.text_area)
     assert db.evidence_notes(task.task_id)[(task.task_id, "e")] == "过滤词 cedar 私密备注不可外发"
     assert db.load_task(task.task_id) == task
     post.return_value.json.return_value["choices"][0]["message"]["content"] = '{"terms":["unrelated"]}'
@@ -456,6 +464,7 @@ def test_from_uploaded_pdf_to_word_without_confirming_by_download(setup_live):
         "Compiler feedback improved test pass rates.")
     _click(app, "保存证据")
     ref = db.load_task(task.task_id).evidence[-1].evidence_id
+    app.button(key=f"evidence-note:reader:{task.task_id}:{ref}:edit").click().run()
     app.text_area(key=f"evidence-note:reader:{task.task_id}:{ref}:text").set_value(
         "课程验收标签 cedar 私人备注")
     _click(app, "保存备注")
