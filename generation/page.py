@@ -171,15 +171,13 @@ def _evidence_workspace(st, task, key, current, evidence, papers, label, saved, 
     return ids
 
 
-def _generate_workspace(st, task, key, ids, intent, evidence, papers, saved):
-    if ids:
-        chosen_papers = {evidence[i].paper_id for i in ids}
-        pdf_count = sum(bool(papers[i].pdf_path) for i in chosen_papers)
-        if pdf_count:
-            st.caption(f"AI 将结合 {pdf_count} 篇论文的全文理解写作意图。")
+def _generate_workspace(st, task, key, ids, intent, saved):
     try:
         live_ui.discard_preview(task)
-        st.caption(f"点击生成即向 {live.provider_label()} 发送写作意图、勾选证据及对应论文全文文本。")
+        provider = live.provider_label()
+        current = st.session_state.get(key + ":active-draft")
+        more = "，如继续已有草稿，也会发送该草稿和修改要求" if current else ""
+        st.caption(f"点击生成会向 {provider} 发送写作意图和勾选的原文证据{more}。不发送论文全文。")
         if st.button("生成草稿", type="primary", width="stretch",
                      disabled=not (intent.strip() and ids), key=key + ":generate"):
             with st.spinner("正在根据论文撰写…"):
@@ -335,8 +333,8 @@ def _paragraph_workspace(st, task, key, label, evidence, papers, saved, *, ai):
                                             if ai else "在这里填写英文；也可切换到 AI 写补生成。"))
         changed = (text.strip(), english.strip()) != (draft.claim, draft.english)
         if ai and not draft.english:
-            st.caption(f"补生成只向 {live.provider_label()} 发送已保存的中文、原已引用的证据和对应论文全文，"
-                       "保留中文及其引用。新选证据需通过生成或对话修改加入。")
+            st.caption(f"补生成只向 {live.provider_label()} 发送已保存的中文和原已引用的证据，"
+                       "不发送论文全文。新选证据需通过生成或对话修改加入。")
             if st.button("补生成英文", key=f"{key}:complete-en:{draft.draft_id}",
                          disabled=stale or changed or not draft.evidence_ids):
                 instruction = ("只为以下已保存的中文段落补写对应的一段英文。忠实翻译，不增加、删改或推断事实，"
@@ -385,7 +383,7 @@ def _paragraph_workspace(st, task, key, label, evidence, papers, saved, *, ai):
             st.write(message)
         with st.chat_message("assistant"):
             st.caption("已更新上方草稿")
-    st.caption(f"发送修改要求时，{live.provider_label()} 将结合当前正文、相关论文全文和证据继续调整。")
+    st.caption(f"发送修改要求时，{live.provider_label()} 会使用当前草稿、修改要求和勾选的证据，不发送论文全文。")
     prompt = st.chat_input("例如：缩短到 200 字，突出方法差异", key=f"{key}:chat:{draft.draft_id}", max_chars=2000)
     if prompt:
         refs = selected_refs
@@ -470,7 +468,7 @@ def render(task_id: str) -> None:
         task = db.load_task(task_id)
         with right:
             if ai:
-                _generate_workspace(st, task, key, ids, intent, evidence, papers, saved)
+                _generate_workspace(st, task, key, ids, intent, saved)
             else:
                 _manual_workspace(st, task, key, ids, saved)
             _paragraph_workspace(st, task, key, label, evidence, papers, saved, ai=ai)

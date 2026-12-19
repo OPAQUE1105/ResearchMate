@@ -314,7 +314,7 @@ def test_writing_search_preserves_selection_and_only_sends_checked_evidence(setu
 
 
 
-def test_intent_request_includes_selected_paper_full_text(setup_live):
+def test_writing_sends_selected_excerpt_but_never_paper_full_text(setup_live):
     from literature.pdf_parser import import_pdf_bytes
     from core.models import Metadata
     from literature.evidence import create_evidence
@@ -322,7 +322,9 @@ def test_intent_request_includes_selected_paper_full_text(setup_live):
 
     task, _, post = setup_live
     with pymupdf.open() as pdf:
-        pdf.new_page().insert_text((72, 72), "Evidence on the first page.")
+        first = pdf.new_page()
+        first.insert_text((72, 72), "Evidence on the first page.")
+        first.insert_text((72, 95), "Unselected prose on the same page.")
         pdf.new_page().insert_text((72, 72), "Experimental context on the second page.")
         paper = import_pdf_bytes(task, Metadata("Full paper", "Chen"), pdf.tobytes())
     task.papers.append(paper)
@@ -332,7 +334,8 @@ def test_intent_request_includes_selected_paper_full_text(setup_live):
     model, endpoint = live.configuration()
     req = build_request(task, "synthesis", (item.evidence_id,), model=model, endpoint=endpoint,
                         intent="分析实验方法")
-    assert "Experimental context on the second page." in req.prompt
+    assert "Experimental context on the second page." not in req.prompt
+    assert "Unselected prose on the same page." not in req.prompt
     assert "Evidence on the first page." in req.prompt
     assert "Test sentence" not in req.prompt
     allow(req)
@@ -341,6 +344,11 @@ def test_intent_request_includes_selected_paper_full_text(setup_live):
     updated = _save_generated(task, req)
     assert updated.drafts[-1].evidence_ids == (item.evidence_id,)
     post.assert_called_once()
+    content = post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert "Evidence on the first page." in content
+    assert "Experimental context on the second page." not in content
+    assert "Unselected prose on the same page." not in content
+    assert "Test sentence" not in content
 
 
 def test_model_settings_user_key_and_custom_endpoint(setup_live):
