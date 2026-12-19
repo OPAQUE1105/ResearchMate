@@ -204,13 +204,28 @@ def test_missing_english_leaves_existing_draft_intact(setup_live):
     post.assert_called_once()
 
 
-def test_manual_text_survives_authorization_until_saved(setup_live):
+def test_manual_mode_keeps_evidence_and_unsaved_text_without_network(setup_live):
     task, _, post = setup_live
     app = _writing_app()
     _prepare(app, task)
+    method = f"writing:{task.task_id}:method"
+    outer = app.main.get("column")
+    right = next(c for c in outer if any(r.key == method for r in c.radio))
+    assert any(b.label == "生成草稿" for b in right.button)
+    assert not any(t.label == "综述观点" for t in app.text_area)
+    app.radio(key=method).set_value("自己写").run()
+    assert app.checkbox(key=f"writing:{task.task_id}:pick:e").value
+    assert not any(b.label == "生成草稿" for b in app.button)
+    right = next(c for c in app.main.get("column") if any(r.key == method for r in c.radio))
+    assert any(t.label == "综述观点" for t in right.text_area)
+    assert not app.chat_input
     manual = lambda: next(t for t in app.text_area if t.label == "综述观点")
     manual().set_value("尚未保存的观点").run()
-    app.run()
+    next(b for b in app.button if b.label == "搜索").click().run()
+    post.assert_not_called()
+    app.radio(key=method).set_value("AI 写").run()
+    assert app.text_area(key=f"writing:{task.task_id}:intent").value == "写一段英文方法分析"
+    app.radio(key=method).set_value("自己写").run()
     assert manual().value == "尚未保存的观点"
     _click(app, "保存为待审核观点")
     assert manual().value == ""
@@ -264,6 +279,7 @@ def test_switch_evidence_isolates_unsaved_manual_text(setup_live):
     db.save_task(task)
     app = _writing_app()
     _prepare(app, task)
+    app.radio(key=f"writing:{task.task_id}:method").set_value("自己写").run()
     manual = lambda: next(t for t in app.text_area if t.label == "综述观点")
     manual().set_value("第一条").run()
     app.checkbox(key=f"writing:{task.task_id}:pick:e2").check().run()
