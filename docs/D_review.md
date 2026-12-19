@@ -53,3 +53,15 @@ result = live.send(request)  # 内部原子消费，成功后至多发一次
 - `D_离线操作演示.webm`：56 秒实际操作画面序列，包含合成样例、来源回查、手工综述、审核、修改拦截、重新批准和下载 Word。静音，使用合成数据，未连接外部模型。尚需完整三篇论文导入至 Word 图形界面的录屏。
 
 浏览器实测：第一次批准后可下载，修改后下载按钮计数为 0，再批准后生成新 Word。样稿包含修订文字和 APA 文内引用。
+
+### 三篇本地发表论文完整流程复测（2026-12-19）
+
+按组员 D 的要求替换无法下载的定版素材，使用本机已有的三篇论文，主题为多模态空间智能：
+
+- Caffagni 等，The Revolution of Multimodal Large Language Models: A Survey，Findings of ACL 2024。
+- Yang 等，Thinking in Space: How Multimodal Large Language Models See, Remember, and Recall Spaces，CVPR 2025。
+- Gu 等，ConceptGraphs: Open-Vocabulary 3D Scene Graphs for Perception and Planning，ICRA 2024。
+
+在整合版真实任务页面，通过浏览器逐篇上传本地 PDF、核对书目、保存物理第 1 页证据，三条均通过原文校验。预览跨篇请求后明确拒绝发送，手工撰写涵盖三篇来源的综述，逐条审核并批准最终导出。修改正文后下载按钮消失，再次批准后下载新版 DOCX。Microsoft Word 实际打开显示中文正文与三条参考文献，文档结构可编辑；本机 Word 未激活，无法在该应用内验证保存修改。未调用真实模型。部分会议书目信息未填入导入表，参考文献保留已知作者、标题、年份和有效 DOI（如有）。
+
+交付文件：`D_三篇论文实际导出.docx`、`D_三篇论文完整操作演示.webm`（实际操作截图序列制作，含实际 Word 打开画面，静音）。材料保存在组内待共享的 `ResearchMate_D_正式交付/`。此前两项依赖原定视频物理论文的测试仍跳过。
