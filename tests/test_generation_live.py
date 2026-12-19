@@ -152,7 +152,8 @@ def test_writing_dialogue_retains_evidence_and_new_chat_clears(setup_live):
     post.assert_called_once()
     post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
         {"claims": [{"claim": "修改后的中文", "english": "Revised English.", "evidence_ids": ["e", "e2"]}]})
-    app.chat_input[0].set_value("结合新增证据扩写").run()
+    next(t for t in app.text_area if t.label == "修改要求").set_value("结合新增证据扩写")
+    _click(app, "发送修改要求")
     assert not app.exception and not app.error
     changed = db.load_task(task.task_id).drafts[0]
     assert changed.draft_id == initial.draft_id and changed.version == 2
@@ -165,7 +166,7 @@ def test_writing_dialogue_retains_evidence_and_new_chat_clears(setup_live):
     _click(app, "新建对话")
     assert app.text_area(key=f"writing:{task.task_id}:intent").value == ""
     assert not any(b.key and ":remove:" in b.key for b in app.button)
-    assert not app.chat_input
+    assert not any(t.label == "修改要求" for t in app.text_area)
     assert db.load_task(task.task_id).drafts == [changed]
     assert post.call_count == 2
 
@@ -224,7 +225,7 @@ def test_manual_mode_keeps_evidence_and_unsaved_text_without_network(setup_live)
     assert not any(b.label == "生成草稿" for b in app.button)
     right = next(c for c in app.main.get("column") if any(r.key == method for r in c.radio))
     assert any(t.label == "段落正文" for t in right.text_area)
-    assert not app.chat_input
+    assert not any(t.label == "修改要求" for t in app.text_area)
     manual = lambda: next(t for t in app.text_area if t.label == "段落正文")
     manual().set_value("尚未保存的观点").run()
     next(b for b in app.button if b.label == "搜索").click().run()
@@ -616,3 +617,19 @@ def test_single_reference_list_saves_manual_changes_and_reflects_actual_ai_citat
     assert updated.status == "pending"
     assert app.button(key=key + ":remove:e2")
     assert not any(w.label == "调整本段引用" for w in app.multiselect)
+
+def test_failed_revision_keeps_original_and_prompt_without_resending(setup_live):
+    task, _, post = setup_live
+    task = live_ui.manual(task, "原有段落保留", ("e",))
+    original = task.drafts[0]
+    app = _writing_app()
+    next(w for w in app.selectbox if w.label == "历史草稿").set_value(original.draft_id).run()
+    post.side_effect = requests.Timeout("synthetic timeout")
+    next(t for t in app.text_area if t.label == "修改要求").set_value("补一句对比")
+    _click(app, "发送修改要求")
+    assert any("没有保存" in w.value and "未自动重发" in w.value for w in app.warning)
+    assert next(t.value for t in app.text_area if t.label == "修改要求") == "补一句对比"
+    assert db.load_task(task.task_id).drafts == [original]
+    app.run()
+    post.assert_called_once()
+    assert next(t.value for t in app.text_area if t.label == "修改要求") == "补一句对比"

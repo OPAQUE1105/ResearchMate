@@ -395,8 +395,18 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
         with st.chat_message("assistant"):
             st.caption("已更新上方草稿")
     st.caption("发送修改要求时，AI 会收到当前草稿、修改要求、本段引用和少量相关背景；不发送整篇论文。")
-    prompt = st.chat_input("例如：缩短到 200 字，突出方法差异", key=f"{key}:chat:{draft.draft_id}", max_chars=2000)
-    if prompt:
+    request_key = f"{key}:revision-request:{draft.draft_id}"
+    if st.session_state.pop(request_key + ":clear", False):
+        st.session_state.pop(request_key, None)
+    with st.form(request_key + ":form", border=False):
+        prompt = st.text_area("修改要求", key=request_key, max_chars=2000, height=90,
+                              placeholder="例如：缩短到 200 字，突出方法差异")
+        submitted = st.form_submit_button("发送修改要求", disabled=not selected_refs)
+    if submitted:
+        prompt = prompt.strip()
+        if not prompt:
+            st.info("先输入你想怎么修改。")
+            return
         refs = selected_refs
         original_intent = st.session_state.get(key + ":intent-memory", "")
         instruction = ("延续以下写作任务，根据最新修改要求重写当前完整段落，只输出修改后的段落。"
@@ -410,9 +420,10 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
             st.session_state[history_key] = [*history, prompt]
             revised = next(d for d in updated.drafts if d.draft_id == draft.draft_id)
             st.session_state[key + ":sync-refs"] = revised.evidence_ids
+            st.session_state[request_key + ":clear"] = True
             saved("草稿已更新。")
-        except (ValueError, RuntimeError, PermissionError) as error:
-            st.warning(str(error))
+        except (ValueError, RuntimeError, PermissionError, KeyError, OSError) as error:
+            st.warning(f"这次修改没有保存。原段落和你的修改要求已保留，未自动重发。{error}")
 
 
 
