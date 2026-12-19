@@ -1,5 +1,5 @@
 
-export default function install() {
+export default function install({setTriggerValue}) {
   const fit=()=>{
     const root=document.querySelector('.st-key-rm-pdf-workspace');
     if(!root) return;
@@ -19,7 +19,17 @@ export default function install() {
           border-radius:2px;
         }
         .rm-underline-layer { position:absolute; inset:0; pointer-events:none; z-index:11; }
-        .rm-underline { position:absolute; height:2px; background:#335cd1; transform:translateY(-2px); }
+        .rm-underline {
+          position:absolute; pointer-events:auto; height:9px; padding:0; border:0;
+          background:transparent; cursor:pointer; transform:translateY(-5px);
+        }
+        .rm-underline::after {
+          content:""; display:block; position:absolute; left:0; right:0; top:3px;
+          border-bottom:2px solid #335cd1; pointer-events:none;
+        }
+        .rm-underline:hover::after, .rm-underline:focus-visible::after,
+        .rm-underline[aria-pressed=true]::after { border-color:#174091; border-width:3px; }
+
       `;
       doc.head.append(style);
       // The viewer recentres on the annotation every time its width changes.
@@ -48,6 +58,20 @@ export default function install() {
       let rawTarget, target;
       let desiredUnderlines = new Map();
       const shownUnderlines = new Map();
+      let wantedAnnotation;
+      const focusAnnotation = () => {
+        const card = root.querySelector('[data-rm-active-annotation]');
+        const active = card?.dataset.rmActiveAnnotation;
+        for (const button of doc.querySelectorAll('.rm-underline')) {
+          const pressed = String(button.dataset.annotation === active);
+          if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+        }
+        if (wantedAnnotation && active === wantedAnnotation) {
+          wantedAnnotation = undefined;
+          card.closest('[data-testid=stVerticalBlockBorderWrapper], [data-testid=stVerticalBlock]')
+            ?.scrollIntoView({block:'nearest'});
+        }
+      };
       const syncUnderlines = () => {
         for (const [number, shown] of shownUnderlines) {
           if (!desiredUnderlines.has(number) || !shown.layer.isConnected) {
@@ -64,10 +88,23 @@ export default function install() {
           if (!page) continue;
           const layer = doc.createElement('div');
           layer.className = 'rm-underline-layer';
-          layer.setAttribute('aria-hidden', 'true');
-          for (const [x, y, width, height] of marks) {
-            const line = doc.createElement('div');
+          for (const {id, rect:[x, y, width, height]} of marks) {
+            const line = doc.createElement('button');
             line.className = 'rm-underline';
+            line.type = 'button';
+            line.title = '查看对应批注';
+            line.setAttribute('aria-label', '查看对应批注');
+            line.dataset.annotation = id;
+            line.addEventListener('click', event => {
+              event.preventDefault();
+              if (event.detail && !doc.getSelection()?.isCollapsed) doc.getSelection()?.removeAllRanges();
+              wantedAnnotation = id;
+              const toggle = root.querySelector('#rm-hide-review');
+              if (toggle?.checked) toggle.click();
+              keepPosition();
+              focusAnnotation();
+              setTriggerValue('annotation', id);
+            });
             Object.assign(line.style, {
               left: `${x * 100}%`, top: `${Math.min(1, y + height) * 100}%`,
               width: `${width * 100}%`
@@ -84,18 +121,19 @@ export default function install() {
           rawTarget = raw;
           target = raw && JSON.parse(raw);
           const byPage = new Map();
-          for (const {page, marks} of target?.underlines ?? []) {
-            if (!Number.isInteger(page) || page < 1 || !Array.isArray(marks)) continue;
+          for (const {id, page, marks} of target?.underlines ?? []) {
+            if (typeof id !== 'string' || !Number.isInteger(page) || page < 1 || !Array.isArray(marks)) continue;
             const valid = marks.filter(rect => Array.isArray(rect) && rect.length === 4 &&
               rect.every(Number.isFinite) && rect[2] > 0 && rect[3] > 0);
             if (!valid.length) continue;
             if (!byPage.has(page)) byPage.set(page, []);
-            byPage.get(page).push(...valid);
+            byPage.get(page).push(...valid.map(rect => ({id, rect})));
           }
           desiredUnderlines = new Map(Array.from(byPage, ([page, marks]) =>
             [page, {marks, signature: JSON.stringify(marks)}]));
         }
         syncUnderlines();
+        focusAnnotation();
         if (!target) return;
         const token = JSON.stringify(target.id);
         const page = doc.getElementById(`canvas_page_${target.page}`)?.closest('.page');

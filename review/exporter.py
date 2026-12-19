@@ -31,6 +31,69 @@ def _bib_key(paper):
     return f"{stem}{paper.year or 'nd'}{title}-{tail}"
 
 
+_BIB_TEXT_ESCAPE = str.maketrans({
+    "\\": r"\textbackslash{}", "{": r"\{", "}": r"\}", "%": r"\%",
+    "&": r"\&", "_": r"\_", "$": r"\$", "#": r"\#", "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+})
+
+
+def _bib_entry(paper):
+    # The metadata schema has no publication type. Do not guess when the venue
+    # doesn't tell us enough to pick a BibTeX type with the right fields.
+    venue = (paper.venue or "").strip()
+    if venue and (paper.volume or paper.issue or re.search(r"\bjournal\b", venue, re.I)):
+        kind, venue_field = "article", "journal"
+    elif re.search(r"\b(proceedings|conference|symposium|workshop)\b", venue, re.I):
+        kind, venue_field = "inproceedings", "booktitle"
+    else:
+        kind, venue_field = "misc", "howpublished"
+    # Protect capitalization in titles, including technical acronyms.
+    doi = (paper.doi or "").removeprefix("https://doi.org/").removeprefix("doi:").strip()
+    fields = [
+        ("title", " ".join(paper.title.split()).translate(_BIB_TEXT_ESCAPE)),
+        ("author", " and ".join(authors(paper)).translate(_BIB_TEXT_ESCAPE)),
+        ("year", str(paper.year) if paper.year else ""),
+        (venue_field, venue.translate(_BIB_TEXT_ESCAPE)),
+        ("volume", (paper.volume or "").translate(_BIB_TEXT_ESCAPE)),
+        ("number", (paper.issue or "").translate(_BIB_TEXT_ESCAPE)),
+        ("pages", re.sub(r"(?<=\d)\s*[–—-]\s*(?=\d)", "--", paper.pages or "").translate(_BIB_TEXT_ESCAPE)),
+        # URL and DOI are identifiers, not prose; preserve valid special characters.
+        ("doi", doi.replace("{", "%7B").replace("}", "%7D")),
+        ("url", (paper.url or "").strip().replace("{", "%7B").replace("}", "%7D")),
+    ]
+    arxiv_id = None
+    if kind == "misc":
+        arxiv_id = re.fullmatch(r"10\.48550/arxiv\.(\d{4}\.\d{4,5}(?:v\d+)?)", doi, re.I)
+        if not arxiv_id:
+            arxiv_id = re.fullmatch(
+                r"https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?/?",
+                (paper.url or "").strip(), re.I,
+            )
+    if arxiv_id:
+        fields.extend([("eprint", arxiv_id.group(1)), ("archivePrefix", "arXiv")])
+    lines = [f"@{kind}{{{_bib_key(paper)},"]
+    for name, value in fields:
+        if value:
+            protected = "{" + value + "}" if name == "title" else value
+            lines.append(f"  {name} = {{{protected}}},")
+    return "\n".join([*lines, "}"])
+
+
+def _sources(task, drafts):
+    sources = {}
+    for draft in drafts:
+        for ref in draft.evidence_ids:
+            paper, _ = resolve_evidence(task, ref)
+            sources[paper.paper_id] = paper
+    return list(sources.values())
+
+
+def _bib_bytes(task, drafts):
+    entries = [_bib_entry(paper) for paper, _ in citation_plan(_sources(task, drafts))]
+    return ("\n\n".join(entries) + "\n").encode("utf-8") if entries else b""
+
+
 def _document(task, drafts):
     document = Document()
     style = document.styles["Normal"]
@@ -68,14 +131,37 @@ def _document(task, drafts):
     return document
 
 
-def export_draft_docx(task_id: str, draft_id: str, expected_version: int) -> bytes:
-    """Build an editable Word file for precisely one saved draft and its references."""
+def _load_saved_draft(task_id, draft_id, expected_version):
     task = db.load_task(task_id)
     draft = next((d for d in task.drafts if d.draft_id == draft_id), None)
     if draft is None or draft.version != expected_version:
         raise PermissionError("草稿已变更，请重新打开当前版本。")
     if not draft.claim.strip() or not draft.evidence_ids:
         raise ValueError("请先保存观点和关联证据。")
+    return task, draft
+
+
+def export_draft_bib(task_id: str, draft_id: str, expected_version: int) -> bytes:
+    task, draft = _load_saved_draft(task_id, draft_id, expected_version)
+    data = _bib_bytes(task, [draft])
+    if db.load_task(task_id) != task:
+        raise PermissionError("生成文件期间任务已改变，请重新打开当前版本。")
+    return data
+
+
+def export_bib(task_id: str) -> bytes:
+    task = db.load_task(task_id)
+    if not can_export(task):
+        raise PermissionError("请先批准当前正文与导出版本。")
+    data = _bib_bytes(task, body(task))
+    if db.load_task(task_id) != task:
+        raise PermissionError("生成文件期间任务已改变，请重新核对。")
+    return data
+
+
+def export_draft_docx(task_id: str, draft_id: str, expected_version: int) -> bytes:
+    """Build an editable Word file for precisely one saved draft and its references."""
+    task, draft = _load_saved_draft(task_id, draft_id, expected_version)
     data = BytesIO()
     _document(task, [draft]).save(data)
     if db.load_task(task_id) != task:

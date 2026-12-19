@@ -14,7 +14,7 @@ from core.navigation import navigate
 from literature.evidence import resolve_evidence
 from literature.pdf_parser import open_paper_pdf
 from review import approval
-from review.exporter import export_docx, export_draft_docx
+from review.exporter import export_bib, export_docx, export_draft_bib, export_draft_docx
 
 _STATUS = {"pending": "待确认", "approved": "已确认", "rejected": "不采用"}
 
@@ -46,7 +46,7 @@ def render_pdf(st, task_id, paper, page_number, *, item=None, jump=0, annotation
                         and 1 <= note.page <= len(document)):
                     rects = _rect_marks(document[note.page - 1], note.text)
                     if rects:
-                        underlines.append({"page": note.page, "marks": rects})
+                        underlines.append({"id": note.annotation_id, "page": note.page, "marks": rects})
             pdf = document.tobytes(no_new_id=True)
     except (ValueError, IndexError):
         st.warning("原文无法读取，请在文献库中核对 PDF。")
@@ -76,10 +76,11 @@ def show_pdf(st, task_id, source, *, annotations=()) -> None:
 
 
 def draft_download(st, task, draft, *, disabled=False, key):
-    data = b""
+    data = bib = b""
     if not disabled:
         try:
             data = export_draft_docx(task.task_id, draft.draft_id, draft.version)
+            bib = export_draft_bib(task.task_id, draft.draft_id, draft.version)
         except (ValueError, KeyError, OSError, RuntimeError, PermissionError) as error:
             st.warning(f"暂时无法下载：{error}")
     st.download_button("下载本段 Word", data, f"ResearchMate-{draft.draft_id[:8]}-v{draft.version}.docx",
@@ -87,6 +88,12 @@ def draft_download(st, task, draft, *, disabled=False, key):
                        width="stretch", disabled=not data, on_click="ignore",
                        key=key + ":download",
                        help="只下载当前已保存段落，不会确认它，也不会改变其他段落的状态。")
+    st.download_button("下载本段参考文献 .bib", bib,
+                       f"ResearchMate-{draft.draft_id[:8]}-v{draft.version}.bib",
+                       mime="application/x-bibtex", width="stretch", disabled=not bib,
+                       on_click="ignore", key=key + ":download-bib",
+                       help="仅包含该段实际引用的文献；引用键和 Word 中一致。")
+
 
 
 def _continue_current(task, draft_id):
@@ -128,6 +135,15 @@ def _export_panel(st, task) -> None:
         st.download_button("下载 Word", path.read_bytes(), "ResearchMate.docx",
                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                            on_click="ignore", type="primary")
+        try:
+            bib = export_bib(task.task_id)
+        except (ValueError, KeyError, OSError, RuntimeError, PermissionError) as error:
+            st.warning(f"暂时无法下载参考文献：{error}")
+        else:
+            st.download_button("下载整篇参考文献 .bib", bib, "ResearchMate.bib",
+                               mime="application/x-bibtex", disabled=not bib,
+                               on_click="ignore", key="export:download-bib")
+
 
 
 def render(task_id: str) -> None:

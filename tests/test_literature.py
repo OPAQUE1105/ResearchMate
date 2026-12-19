@@ -456,7 +456,9 @@ def test_pdf_annotation_is_independent_until_promoted(source_task, local_store):
     payload = json.loads(unescape(re.search(r'data-rm-pdf-target="([^"]+)"', target)[1]))
     assert not payload["marks"]
     assert payload["page"] == 3 and payload["underlines"][0]["page"] == 3
+    assert payload["underlines"][0]["id"] == note.annotation_id
     assert payload["underlines"][0]["marks"]
+    assert any("data-rm-active-annotation=" in node.value for node in app.html)
     with pdf_parser.open_paper_pdf(paper) as check:
         assert len(check) == 3
     click("加入证据库")

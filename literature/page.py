@@ -158,51 +158,61 @@ def _jump_annotation(key, item):
     st.session_state[f"{key}:jump-count"] = st.session_state.get(f"{key}:jump-count", 0) + 1
 
 
-def _annotation_panel(task, paper, key, items):
-    current = st.session_state.get(f"{key}:annotation")
+def _annotation_card(task, key, item, *, active=False):
+    with st.container(border=True):
+        if active:
+            st.html(f'<span hidden data-rm-active-annotation="{escape(item.annotation_id, quote=True)}"></span>')
+            st.markdown("**当前批注**")
+        evidence = annotations.matching_evidence(task, item)
+        st.caption(f"第 {item.page} 页" + (" · 已加入证据库" if evidence else " · 普通画线"))
+        st.text(item.text)
+        if item.note:
+            st.caption("批注备注")
+            st.text(item.note)
+        akey = f"{key}:annotation:{item.annotation_id}"
+        jump, promote = st.columns(2)
+        jump.button("回到画线处", key=akey + ":jump", on_click=_jump_annotation, args=(key, item))
+        if promote.button("加入证据库", key=akey + ":promote", disabled=evidence is not None,
+                          help="原文和页码会成为证据；批注备注复制为仅本机检索的证据备注。"):
+            try:
+                annotations.promote(task.task_id, item.annotation_id)
+            except (KeyError, ValueError, RuntimeError) as exc:
+                st.error(str(exc))
+            else:
+                st.session_state[f"{key}:notice"] = ("success", "已加入证据库，普通批注仍保留。")
+                st.rerun()
+        with st.popover("管理批注", key=akey + ":manage"):
+            with st.form(akey + ":form"):
+                note = st.text_area("编辑批注备注", value=item.note, max_chars=1200, key=akey + ":edit")
+                if st.form_submit_button("保存批注备注"):
+                    try:
+                        annotations.update_note(task.task_id, item.annotation_id, note, expected=item.note)
+                    except (ValueError, RuntimeError) as error:
+                        st.warning(str(error))
+                    else:
+                        st.rerun()
+            if st.button("删除画线批注", key=akey + ":remove",
+                         help="只移除这条普通批注，已加入证据库的原文不会删除。"):
+                annotations.delete(task.task_id, item.annotation_id)
+                st.session_state.pop(f"{key}:annotation", None)
+                st.rerun()
+
+
+def _annotation_panel(task, key, items, current):
     if not items:
         return
-    with st.expander(f"阅读批注（{len(items)} 条）", expanded=any(a.annotation_id == current for a in items)):
-        st.caption("画线和备注仅保存在本机。点击「加入证据库」才会成为写作素材。")
-        order = sorted(reversed(items), key=lambda a: a.annotation_id != current)
-        for item in order:
-            with st.container(border=True):
-                evidence = annotations.matching_evidence(task, item)
-                st.caption(f"第 {item.page} 页" + (" · 已加入证据库" if evidence else " · 普通画线"))
-                st.text(item.text)
-                if item.note:
-                    st.caption("批注备注")
-                    st.text(item.note)
-                akey = f"{key}:annotation:{item.annotation_id}"
-                jump, promote = st.columns(2)
-                jump.button("回到画线处", key=akey + ":jump", on_click=_jump_annotation, args=(key, item))
-                if promote.button("加入证据库", key=akey + ":promote", disabled=evidence is not None,
-                                  help="原文和页码会成为证据；批注备注复制为仅本机检索的证据备注。"):
-                    try:
-                        annotations.promote(task.task_id, item.annotation_id)
-                    except (KeyError, ValueError, RuntimeError) as exc:
-                        st.error(str(exc))
-                    else:
-                        st.session_state[f"{key}:notice"] = ("success", "已加入证据库，普通批注仍保留。")
-                        st.rerun()
-                with st.popover("管理批注", key=akey + ":manage"):
-                    with st.form(akey + ":form"):
-                        note = st.text_area("编辑批注备注", value=item.note, max_chars=1200, key=akey + ":edit")
-                        if st.form_submit_button("保存批注备注"):
-                            try:
-                                annotations.update_note(task.task_id, item.annotation_id, note, expected=item.note)
-                            except (ValueError, RuntimeError) as error:
-                                st.warning(str(error))
-                            else:
-                                st.rerun()
-                    if st.button("删除画线批注", key=akey + ":remove",
-                                 help="只移除这条普通批注，已加入证据库的原文不会删除。"):
-                        annotations.delete(task.task_id, item.annotation_id)
-                        st.session_state.pop(f"{key}:annotation", None)
-                        st.rerun()
+    if current is not None:
+        _annotation_card(task, key, current, active=True)
+    others = [item for item in reversed(items) if item != current]
+    if others:
+        label = "其他批注" if current is not None else "阅读批注"
+        with st.expander(f"{label}（{len(others)} 条）", expanded=False):
+            st.caption("画线和备注仅保存在本机。点击「加入证据库」才会成为写作素材。")
+            for item in others:
+                _annotation_card(task, key, item)
 
 
-def _reader(task: Task, key: str, preview: bool) -> tuple[Paper, int] | None:
+def _reader(task: Task, key: str, preview: bool, clicked=None) -> tuple[Paper, int] | None:
     papers = {paper.paper_id: paper for paper in task.papers if paper.pdf_path}
     if not papers:
         with st.container(border=True, key="rm-reader-empty"):
@@ -241,6 +251,13 @@ def _reader(task: Task, key: str, preview: bool) -> tuple[Paper, int] | None:
             st.error(f"无法显示这篇论文：{error}")
             return
 
+    marks = () if preview else annotations.for_paper(task.task_id, paper.paper_id, paper.version)
+    if isinstance(clicked, str) and any(a.annotation_id == clicked for a in marks):
+        st.session_state[f"{key}:annotation"] = clicked
+    focused = next((a for a in marks if a.annotation_id == st.session_state.get(f"{key}:annotation")), None)
+    if focused:
+        _annotation_panel(task, key, marks, focused)
+
     tool = st.radio("阅读工具", ["原句摘录", "整篇大意", "AI 找原句"], horizontal=True,
                     key=f"{key}:tool")
     if tool == "整篇大意":
@@ -252,8 +269,8 @@ def _reader(task: Task, key: str, preview: bool) -> tuple[Paper, int] | None:
     _saved_evidence_panel(task, [e for e in distinct_evidence(task.evidence)
                                  if e.paper_id == selected], key, paper, page)
     _excerpt_form(task, paper, page, original, key, preview)
-    if not preview:
-        _annotation_panel(task, paper, key, annotations.for_paper(task.task_id, paper.paper_id, paper.version))
+    if not focused:
+        _annotation_panel(task, key, marks, None)
     if task.evidence:
         st.button("用证据写作", icon=":material/edit_note:", width="stretch",
                   on_click=navigate, args=("写作",))
@@ -388,11 +405,11 @@ def render(task_id: str) -> None:
 
     with st.container(key="rm-pdf-workspace"):
         st.html(Path(__file__).with_name("reader.html"))
-        _selection(key="rm-selection", height=0)
+        events = _selection(key="rm-selection", height=0, on_annotation_change=lambda: None)
         reader, controls = st.columns([3, 1.25], gap="small")
         with controls, st.container(key="rm-reader-review", border=False):
             tabs()
-            selection = _reader(task, key, preview)
+            selection = _reader(task, key, preview, clicked=events.annotation)
         with reader, st.container(key="rm-reader-document"):
             if selection:
                 _document(task, key, *selection)

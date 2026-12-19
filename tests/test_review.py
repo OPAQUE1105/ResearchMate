@@ -204,7 +204,7 @@ def test_task_library_read_review_export(local_store):
     click("确认这段")
     app.segmented_control[0].set_value("export").run()
     click("确认本次正文")
-    assert app.get("download_button")[0].label == "下载 Word"
+    assert [b.label for b in app.get("download_button")] == ["下载 Word", "下载整篇参考文献 .bib"]
 
 
 def test_single_draft_word_keeps_bilingual_text_and_its_bibtex_key(local_store):
@@ -225,3 +225,34 @@ def test_single_draft_word_keeps_bilingual_text_and_its_bibtex_key(local_store):
     assert not db.load_task(task.task_id).approvals
     with pytest.raises(PermissionError):
         export_draft_docx(task.task_id, draft.draft_id, draft.version + 1)
+
+
+def test_full_bib_matches_word_keys_and_respects_export_scope(local_store):
+    from review.exporter import export_bib, export_draft_bib, _bib_key
+
+    task = sample("live")
+    record = replace(task.papers[0], paper_id="p-bib", title="A {3D} Model & Its Evidence",
+                     author="Jin Pan; Doe, Jane", year=2024, venue="Example Journal",
+                     doi="https://doi.org/10.1000/example", url="https://example.org/a_b",
+                     volume="4", issue="2", pages="15–31")
+    item = Evidence("e-bib", record.paper_id, record.version, None, "A separate source sentence", "abstract")
+    task = db.save_task(replace(task, papers=[*task.papers, record], evidence=[*task.evidence, item]))
+    draft = approval.create_manual_draft(task, "需要证据的正文", ("e-bib",))
+    extra = replace(approval.create_manual_draft(task, "另一段", ("e",)), kind="summary")
+    task = db.save_task(replace(task, drafts=[draft, extra]))
+    snippet = export_draft_bib(task.task_id, draft.draft_id, draft.version).decode()
+    assert f"@article{{{_bib_key(record)}," in snippet
+    assert snippet.count("@") == 1 and _bib_key(task.papers[0]) not in snippet
+    assert r"title = {{A \{3D\} Model \& Its Evidence}}" in snippet
+    assert "author = {Jin Pan and Doe, Jane}" in snippet
+    for field, value in {"year": "2024", "journal": "Example Journal", "volume": "4",
+                         "number": "2", "pages": "15--31", "doi": "10.1000/example",
+                         "url": "https://example.org/a_b"}.items():
+        assert f"{field} = {{{value}}}" in snippet
+    with pytest.raises(PermissionError):
+        export_bib(task.task_id)
+    with pytest.raises(PermissionError):
+        export_draft_bib(task.task_id, draft.draft_id, draft.version + 1)
+    task = db.save_task(approval.review_draft(task, draft.draft_id, approve=True))
+    task = db.save_task(approval.approve_export(task))
+    assert export_bib(task.task_id).decode() == snippet
