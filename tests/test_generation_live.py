@@ -314,7 +314,7 @@ def test_writing_search_preserves_selection_and_only_sends_checked_evidence(setu
 
 
 
-def test_intent_request_includes_selected_paper_full_text(setup_live):
+def test_writing_sends_selected_evidence_and_bounded_related_context(setup_live):
     from literature.pdf_parser import import_pdf_bytes
     from core.models import Metadata
     from literature.evidence import create_evidence
@@ -322,25 +322,63 @@ def test_intent_request_includes_selected_paper_full_text(setup_live):
 
     task, _, post = setup_live
     with pymupdf.open() as pdf:
-        pdf.new_page().insert_text((72, 72), "Evidence on the first page.")
-        pdf.new_page().insert_text((72, 72), "Experimental context on the second page.")
+        first = pdf.new_page()
+        first.insert_text((72, 72), "Compiler feedback guides training.")
+        first.insert_text((72, 95), "Unselected prose on the same page.")
+        pdf.new_page().insert_text((72, 72), "Compiler feedback is derived from execution outcomes.")
+        pdf.new_page().insert_text((72, 72), "This unrelated appendix describes ocean currents.")
         paper = import_pdf_bytes(task, Metadata("Full paper", "Chen"), pdf.tobytes())
     task.papers.append(paper)
-    item = create_evidence(task, paper.paper_id, 1, "Evidence on the first page.")
+    with pymupdf.open() as other:
+        other.new_page().insert_text((72, 72), "Compiler feedback from an unselected paper must never be read.")
+        alternate = import_pdf_bytes(task, Metadata("Unselected source", "Jiang"), other.tobytes())
+    task.papers.append(alternate)
+    item = create_evidence(task, paper.paper_id, 1, "Compiler feedback guides training.")
     task.evidence.append(item)
     task = db.save_task(task)
     model, endpoint = live.configuration()
     req = build_request(task, "synthesis", (item.evidence_id,), model=model, endpoint=endpoint,
                         intent="分析实验方法")
-    assert "Experimental context on the second page." in req.prompt
-    assert "Evidence on the first page." in req.prompt
+    assert "Compiler feedback is derived from execution outcomes." in req.prompt
+    assert "Unselected prose on the same page." not in req.prompt
+    assert "Compiler feedback guides training." in req.prompt
     assert "Test sentence" not in req.prompt
+    assert "少量相关背景（不可引用）" in req.prompt
+    assert "ocean currents" not in req.prompt and "unselected paper" not in req.prompt
+    assert req.evidence_ids == (item.evidence_id,)
+    proof_only = build_request(task, "synthesis", (item.evidence_id,), model=model, endpoint=endpoint,
+                               intent="翻译已有草稿", include_context=False)
+    assert "Compiler feedback is derived from execution outcomes." not in proof_only.prompt
     allow(req)
     post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
         {"claims": [{"claim": "根据证据的分析", "english": "Evidence-based analysis.", "evidence_ids": [item.evidence_id]}]})
     updated = _save_generated(task, req)
     assert updated.drafts[-1].evidence_ids == (item.evidence_id,)
     post.assert_called_once()
+    content = post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert "Compiler feedback guides training." in content
+    assert "Compiler feedback is derived from execution outcomes." in content
+    assert "Unselected prose on the same page." not in content
+    assert "Test sentence" not in content and "ocean currents" not in content and "unselected paper" not in content
+
+
+def test_context_is_bounded_per_paper(setup_live):
+    import pymupdf
+    from core.models import Metadata
+    from generation.prompts import _writing_context
+    from literature.pdf_parser import import_pdf_bytes
+
+    task, _, post = setup_live
+    with pymupdf.open() as pdf:
+        for n in range(12):
+            pdf.new_page().insert_text((72, 72), f"Training feedback evaluation report number {n} describes relevant results.")
+        paper = import_pdf_bytes(task, Metadata("Training feedback", "Li"), pdf.tobytes())
+    rows = [{"paper_id": paper.paper_id, "text": "Training feedback uses compiler signals.", "page": 1}]
+    contexts = _writing_context({paper.paper_id: paper}, rows, "Explain the training evaluation.")
+    assert 1 <= len(contexts) <= 2
+    assert sum(len(row["text"]) for row in contexts) <= 720
+    assert all("evidence_id" not in row for row in contexts)
+    post.assert_not_called()
 
 
 def test_model_settings_user_key_and_custom_endpoint(setup_live):
