@@ -83,9 +83,10 @@ def _manual_suggestion(task, ids):
     return rehearsal.suggested_claim(task, ids)
 
 
-def _writing_intent(st, key, current):
+def _writing_intent(st, key, *, editing):
     header, new_chat = st.columns([2, 1])
-    header.subheader("写作意图")
+    if not editing:
+        header.subheader("写作意图")
 
     def reset_conversation():
         for suffix in (":intent", ":intent-memory", ":search", ":search:q", ":selected", ":sync-refs", ":draft-choice"):
@@ -96,6 +97,8 @@ def _writing_intent(st, key, current):
         st.session_state[key + ":active-draft"] = None
 
     new_chat.button("新建对话", icon=":material/add:", width="stretch", on_click=reset_conversation)
+    if editing:
+        return st.session_state.get(key + ":intent-memory", "")
     intent_key = key + ":intent"
     memory_key = key + ":intent-memory"
     if intent_key not in st.session_state:
@@ -184,29 +187,17 @@ def _reference_list(st, task, key, refs, evidence, papers, label):
 def _generate_workspace(st, task, key, ids, intent, saved):
     try:
         live_ui.discard_preview(task)
-        current = st.session_state.get(key + ":active-draft")
-        more = "，如继续已有草稿，也会发送该草稿和修改要求" if current else ""
         if st.button("生成草稿", type="primary", width="stretch",
                      disabled=not (intent.strip() and ids), key=key + ":generate"):
             with st.spinner("正在根据论文撰写…"):
-                active = st.session_state.get(key + ":active-draft")
-                draft = next((d for d in task.drafts if d.draft_id == active), None)
-                history = _previous_requests(st, task.task_id, key, active) if draft else []
-                instruction = intent.strip()
-                if draft:
-                    instruction += (f"\n当前中文草稿：{draft.claim}\n当前英文草稿：{draft.english}"
-                                    f"\n此前修改要求：{json.dumps(history, ensure_ascii=False)}")
-                updated = live_ui.submit_writing(task, ids, instruction,
-                    partial(_save_generated, writing_context=(intent.strip(), history)), draft=draft)
+                updated = live_ui.submit_writing(task, ids, intent.strip(),
+                    partial(_save_generated, writing_context=(intent.strip(), [])))
             st.session_state.pop(key + ":draft-choice", None)
-            st.session_state[key + ":active-draft"] = draft.draft_id if draft else updated.drafts[-1].draft_id
-            active = st.session_state[key + ":active-draft"]
-            st.session_state[f"{key}:original-intent:{active}"] = intent.strip()
-            result = next(d for d in updated.drafts if d.draft_id == active)
+            result = updated.drafts[-1]
+            st.session_state[key + ":active-draft"] = result.draft_id
             st.session_state[key + ":sync-refs"] = result.evidence_ids
-            saved("草稿已生成。")
-        st.caption(f"点击生成会向 AI 发送写作意图、本段引用的原文和少量相关背景{more}。"
-                       "不发送整篇论文。")
+            saved("草稿已生成，可以继续修改。")
+        st.caption("点击生成会向 AI 发送写作意图、本段引用的原文和少量相关背景，不发送整篇论文。")
     except (ValueError, RuntimeError, PermissionError) as exc:
         st.warning(str(exc))
 
@@ -340,6 +331,10 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
         english = st.text_area("English", value=draft.english, height=190, key=editor_key + ":en",
                                placeholder=("这份草稿尚无英文，可手动填写或补生成英文。"
                                             if ai else "在这里填写英文；也可切换到 AI 写补生成。"))
+        if ai:
+            _revise_paragraph(st, task, key, draft, text, english, selected_refs, saved)
+        if stale:
+            st.warning("部分原文来源版本已变化，请重新选择证据。")
         changed = ((text.strip(), english.strip()) != (draft.claim, draft.english)
                    or set(refs) != set(draft.evidence_ids))
         if ai and not draft.english:
@@ -389,20 +384,12 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
         if st.button("不采用本段", key=editor_key + ":reject", disabled=changed or draft.status == "rejected"):
             db.save_task(approval.review_draft(task, draft.draft_id, approve=False))
             saved("本段保留在历史中，不纳入整篇导出。")
-    if stale:
-        st.warning("部分原文来源版本已变化，请重新选择证据。")
-        return
-    if not ai:
-        return
-    st.subheader("继续对话调整")
+
+
+
+def _revise_paragraph(st, task, key, draft, text, english, selected_refs, saved):
     history_key = f"{key}:conversation:{draft.draft_id}"
     history = _previous_requests(st, task.task_id, key, draft.draft_id)
-    for message in history:
-        with st.chat_message("user"):
-            st.write(message)
-        with st.chat_message("assistant"):
-            st.caption("已更新上方草稿")
-    st.caption("发送修改要求时，AI 会收到当前草稿、原写作意图、近期修改要求、本段引用和少量相关背景；不发送整篇论文。")
     request_key = f"{key}:revision-request:{draft.draft_id}"
     if st.session_state.pop(request_key + ":clear", False):
         st.session_state.pop(request_key, None)
@@ -410,6 +397,11 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
         prompt = st.text_area("修改要求", key=request_key, max_chars=2000, height=90,
                               placeholder="例如：缩短到 200 字，突出方法差异")
         submitted = st.form_submit_button("发送修改要求", disabled=not selected_refs)
+    st.caption("仅点击发送才向 AI 提交当前草稿、修改要求和相关证据，不发送整篇论文。")
+    if history:
+        with st.expander("之前的修改要求"):
+            for message in history:
+                st.write(message)
     if submitted:
         prompt = prompt.strip()
         if not prompt:
@@ -504,7 +496,8 @@ def render(task_id: str) -> None:
             _history_picker(st, task, key, evidence)
             method = st.radio("撰写方式", ["AI 写", "自己写"], horizontal=True, key=key + ":method")
             ai = method == "AI 写"
-            intent = _writing_intent(st, key, current) if ai else ""
+            editing = st.session_state.get(key + ":active-draft") in {d.draft_id for d in task.drafts}
+            intent = _writing_intent(st, key, editing=editing) if ai else ""
             writing_actions = st.container()
         with left, st.container(border=True):
             if source_ref := st.session_state.get(key + ":source"):
@@ -515,16 +508,14 @@ def render(task_id: str) -> None:
         # Searching can create a request record and advance the task revision.
         task = db.load_task(task_id)
         with writing_actions:
-            if ai:
+            if editing:
+                _paragraph_workspace(st, task, key, evidence, papers, saved, ai=ai)
+            elif ai:
                 _generate_workspace(st, task, key, ids, intent, saved)
-            elif st.session_state.get(key + ":active-draft") in {d.draft_id for d in task.drafts}:
-                _paragraph_workspace(st, task, key, evidence, papers, saved, ai=False)
             else:
                 _manual_workspace(st, task, key, ids, saved)
         with right:
             _reference_list(st, task, key, ids, evidence, papers, label)
-            if ai:
-                _paragraph_workspace(st, task, key, evidence, papers, saved, ai=True)
         return
 
     with left, st.container(border=True):

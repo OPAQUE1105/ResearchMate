@@ -143,6 +143,9 @@ def test_writing_dialogue_retains_evidence_and_new_chat_clears(setup_live):
     _prepare(app, task)
     _click(app, "生成草稿")
     initial = db.load_task(task.task_id).drafts[0]
+    assert any(t.label == "修改要求" for t in app.text_area)
+    assert not any(b.label == "生成草稿" for b in app.button)
+    assert not any(t.label == "这次想写什么？" for t in app.text_area)
     app.button(key=f"writing:{task.task_id}:add:e2").click().run()
     assert any(h.value == "本段引用" for h in app.subheader)
     assert not any(t.label == "调整本段引用" for t in app.multiselect)
