@@ -177,3 +177,47 @@ def test_real_demo_pdfs_to_saved_drafts(local_store, monkeypatch):
     result = tm.open_task(task.task_id)
     assert len(result.drafts) == 2
     assert {ref for d in result.drafts for ref in d.evidence_ids} == {e.evidence_id for e in task.evidence}
+
+
+@pytest.mark.parametrize("changes", [
+    {"title": "Another study"}, {"sha256": "0" * 64}, {"doi": "10.0000/other"},
+    {"sha256": None, "pdf_path": None},
+])
+def test_mock_same_excerpt_from_different_paper_is_rejected(changes):
+    task = sample_task()
+    task.papers[0] = replace(task.papers[0], **changes)
+    for kind, refs in (("summary", task.evidence[:1]), ("synthesis", task.evidence)):
+        req = build_request(task, kind, tuple(e.evidence_id for e in refs),
+                            model="mock", endpoint="local://mock")
+        with pytest.raises(ValueError, match="模拟稿"):
+            generate(req)
+
+
+def test_mock_source_metadata_is_local_only():
+    task = sample_task()
+    paper = task.papers[0]
+    ids = (task.evidence[0].evidence_id,)
+    mock = build_request(task, "summary", ids, model="mock", endpoint="local://mock")
+    real = build_request(replace(task, mode="live"), "summary", ids, model="qwen-plus", endpoint="test")
+    assert paper.sha256 in mock.prompt and paper.doi in mock.prompt
+    assert paper.sha256 not in real.prompt and paper.doi not in real.prompt
+
+
+def test_mock_synthetic_summary_checks_source(local_store):
+    task = rehearsal.create_sample()
+    ids = (task.evidence[0].evidence_id,)
+    req = build_request(task, "summary", ids, model="mock", endpoint="local://mock")
+    assert task.drafts[0].claim in generate(req).text
+    task.papers[0] = replace(task.papers[0], title="Another study")
+    req = build_request(task, "summary", ids, model="mock", endpoint="local://mock")
+    with pytest.raises(ValueError, match="模拟稿"):
+        generate(req)
+
+
+def test_mismatched_synthetic_source_does_not_prefill_manual_text(local_store):
+    task = rehearsal.create_sample()
+    task.papers[0] = replace(task.papers[0], title="Other paper", version=2)
+    task.evidence.append(replace(task.evidence[0], evidence_id="other", paper_version=2))
+    db.save_task(task)
+    app = _open_writing()
+    assert next(t for t in app.text_area if t.label == "综述观点").value == ""

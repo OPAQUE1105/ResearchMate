@@ -25,6 +25,34 @@ def sample_task() -> Task:
     return Task(**data)
 
 
+def _normalized(text):
+    return " ".join(text.split())
+
+
+def _matches(row, paper, evidence):
+    # 导入副本会得到新的 ID，使用书目和原文位置识别来源。
+    if (row["title"] != paper.title or row["doi"] != paper.doi
+            or _normalized(row["text"]) != _normalized(evidence.text)):
+        return False
+    if row["source"] == "pdf":
+        return row["page"] == evidence.page and bool(paper.sha256) and row["sha256"] == paper.sha256
+    return (row["source"] == "abstract" and bool(paper.doi)
+            and row["author"] == paper.author and row["year"] == paper.year
+            and row["sha256"] in (None, paper.sha256))
+
+
+def _mock_refs(rows):
+    sample = sample_task()
+    papers = {p.paper_id: p for p in sample.papers}
+    mapped = {}
+    for row in rows:
+        match = next((e for e in sample.evidence if _matches(row, papers[e.paper_id], e)), None)
+        if match is None or match.evidence_id in mapped:
+            raise ValueError("这些摘录没有匹配的模拟稿，请改选演示证据或在下方手写综述观点。")
+        mapped[match.evidence_id] = row["evidence_id"]
+    return mapped
+
+
 def generate(request: GenerationRequest) -> GenerationResult:
     if request.mode == "live":
         from generation.live import send
@@ -33,20 +61,18 @@ def generate(request: GenerationRequest) -> GenerationResult:
         raise PermissionError("本版本仅支持本地模拟，未发送请求。")
     start = perf_counter()
     rows = json.loads(request.prompt.split("\n", 1)[1])
-    def normalized(text):
-        return " ".join(text.split())
-
     if request.kind == "summary" and len(rows) == 1:
+        # 合成 PDF 每次新建时指纹不同，核对固定书目、页码及原文。
         demo = json.loads(DEMO_FILE.read_text(encoding="utf-8"))
-        if normalized(rows[0]["text"]) == normalized(demo["evidence"][0]["text"]):
+        row, item = rows[0], demo["evidence"][0]
+        if (all(row[k] == demo["papers"][0].get(k) for k in ("title", "author", "year", "doi"))
+                and row["source"] == "pdf" and row["page"] == item["page"]
+                and _normalized(row["text"]) == _normalized(item["text"])):
             claim = {"claim": demo["drafts"][0]["claim"], "evidence_ids": list(request.evidence_ids)}
             return GenerationResult(request.request_id, json.dumps({"claims": [claim]}, ensure_ascii=False),
                                     round((perf_counter() - start) * 1000))
 
-    originals = {normalized(e.text): e.evidence_id for e in sample_task().evidence}
-    mapped = {originals.get(normalized(r["text"])): r["evidence_id"] for r in rows}
-    if None in mapped or len(mapped) != len(rows):
-        raise ValueError("这些摘录没有匹配的模拟稿，请改选演示证据或在下方手写综述观点。")
+    mapped = _mock_refs(rows)
     keys = sorted(mapped)
     if request.kind == "summary":
         claims = [{"claim": "".join(NOTES[k] for k in keys), "evidence_ids": list(request.evidence_ids)}]

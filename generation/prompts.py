@@ -19,7 +19,11 @@ def _prompt(task, kind, ids):
         paper = papers[e.paper_id]
         if paper.version != e.paper_version:
             raise ValueError(f"论文版本已更新，请重新取证：{key}")
-        rows.append(dict(asdict(e), title=paper.title))
+        row = dict(asdict(e), title=paper.title)
+        if task.mode == "mock":
+            # 仅用于本地匹配，真实模型无需接收文件指纹和书目信息。
+            row.update(doi=paper.doi, sha256=paper.sha256, author=paper.author, year=paper.year)
+        rows.append(row)
     count = len({row["paper_id"] for row in rows})
     if kind == "summary" and count != 1:
         raise ValueError("单篇摘要只能使用一篇论文。")

@@ -1,6 +1,8 @@
 """真实写作的预览、单次授权与调用记录。"""
 from dataclasses import replace
 import json
+from tempfile import TemporaryDirectory
+from pathlib import Path
 from uuid import uuid4
 
 from core import database as db
@@ -34,19 +36,34 @@ def manual(task, text, ids):
     return db.save_task(replace(task, drafts=[*task.drafts, draft]))
 
 
+def discard_preview(task):
+    """即使新选择无法构造请求，也要先让旧许可失效。"""
+    import streamlit as st
+
+    key = f"live:{task.task_id}"
+    req = st.session_state.get(key)
+    if not req:
+        return
+    if any(c.request_id == req.request_id and c.status in ("pending", "allowed") for c in task.consents):
+        consent.revoke_consent(task.task_id, req.request_id)
+        st.session_state.pop(key)
+        st.rerun()
+    st.session_state.pop(key)
+
+
 def controls(task, operation, ids, save_generated):
     import streamlit as st
 
     key = f"live:{task.task_id}"
-    model, endpoint = live.configuration()
-    candidate = build_request(task, operation, ids, model=model, endpoint=endpoint)
     req = st.session_state.get(key)
+    try:
+        model, endpoint = live.configuration()
+        candidate = build_request(task, operation, ids, model=model, endpoint=endpoint)
+    except ValueError:
+        discard_preview(task)
+        raise
     if req and replace(candidate, request_id=req.request_id) != req:
-        if any(c.request_id == req.request_id and c.status in ("pending", "allowed") for c in task.consents):
-            consent.revoke_consent(task.task_id, req.request_id)
-            st.session_state.pop(key)
-            st.rerun()
-        st.session_state.pop(key)
+        discard_preview(task)
         req = None
     if not req:
         if st.button("预览真实请求", key=f"{key}:preview:{task.revision}"):
@@ -94,7 +111,27 @@ def record(request, result):
     metrics = dict(request_id=request.request_id, model=request.model, kind=request.kind,
                    elapsed_ms=result.elapsed_ms, input_tokens=result.input_tokens,
                    output_tokens=result.output_tokens, estimated_cny=result.cost_cny)
-    path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    # 同目录写完再替换，避免其他会话读到半份 JSON。
+    with TemporaryDirectory(dir=path.parent) as folder:
+        temporary = Path(folder) / "usage.tmp"
+        temporary.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+        temporary.replace(path)
+
+
+def _read_metric(path, request_id):
+    row = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(row, dict) or row.get("request_id") != request_id
+            or row.get("kind") not in ("summary", "synthesis")
+            or not isinstance(row.get("model"), str)
+            or type(row.get("elapsed_ms")) is not int or row["elapsed_ms"] < 0):
+        raise ValueError("用量记录不完整")
+    for name in ("input_tokens", "output_tokens", "estimated_cny"):
+        value = row.get(name)
+        valid_types = (int, float) if name == "estimated_cny" else (int,)
+        if value is not None and (type(value) not in valid_types or not 0 <= value < 2**63):
+            raise ValueError("用量数值无效")
+    return {k: row.get(k) for k in ("request_id", "model", "kind", "elapsed_ms",
+                                    "input_tokens", "output_tokens", "estimated_cny")}
 
 
 def show_metrics(task):
@@ -107,12 +144,19 @@ def show_metrics(task):
                 consent.revoke_consent(task.task_id, c.request_id)
                 st.rerun()
     rows = []
+    skipped = 0
     for c in reversed(task.consents):
         if c.status != "consumed" or len(c.request_id) != 32 or not c.request_id.isalnum():
             continue
         path = db.DATA_DIR / "exports" / f"usage-{c.request_id}.json"
-        if path.is_file():
-            rows.append(json.loads(path.read_text(encoding="utf-8")))
+        try:
+            rows.append(_read_metric(path, c.request_id))
+        except FileNotFoundError:
+            continue  # 请求超时或失败时可能没有用量记录。
+        except (OSError, ValueError, RecursionError):
+            skipped += 1
+    if skipped:
+        st.warning(f"已跳过 {skipped} 条损坏或无法读取的用量记录，草稿不受影响。")
     if rows:
         with st.expander("真实调用记录（最新在前）", expanded=True):
             st.caption("Token 与耗时来自调用记录。人民币估算未扣除免费额度或缓存优惠，以百炼账单为准。")

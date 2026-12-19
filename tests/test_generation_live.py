@@ -122,3 +122,104 @@ def test_clicks(setup_live):
     post.assert_called_once()
     assert [c.status for c in db.load_task(task.task_id).consents] == ["denied", "revoked", "consumed"]
     assert any(t.value == "测试结果" for t in app.text_area)
+
+
+def _writing_app():
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+    app.sidebar.radio[0].set_value("AI 写作").run()
+    assert not app.exception and not app.error
+    return app
+
+
+def _click(app, label):
+    next(b for b in app.button if b.label == label).click().run()
+    assert not app.exception and not app.error
+
+
+@pytest.mark.parametrize("remaining", [[], ["e"]])
+@pytest.mark.parametrize("allowed", [False, True])
+def test_invalid_selection_revokes_preview_and_requires_new_id(setup_live, remaining, allowed):
+    task, _, post = setup_live
+    task.papers.append(Paper("Other", "Zhao", paper_id="p2"))
+    task.evidence.append(Evidence("e2", "p2", 1, None, "Other text", "abstract"))
+    db.save_task(task)
+    app = _writing_app()
+    _click(app, "预览真实请求")
+    if allowed:
+        _click(app, "允许本次请求")
+    app.multiselect[0].set_value(remaining).run()
+    first = db.load_task(task.task_id).consents[0]
+    assert first.status == "revoked"
+    app.multiselect[0].set_value(["e", "e2"]).run()
+    assert all(b.label != "发送一次并生成" for b in app.button)
+    _click(app, "预览真实请求")
+    second = db.load_task(task.task_id).consents[-1]
+    assert second.status == "pending" and first.request_id != second.request_id
+    post.assert_not_called()
+
+
+def test_manual_text_survives_authorization_until_saved(setup_live):
+    task, _, post = setup_live
+    app = _writing_app()
+    app.text_area[0].set_value("尚未保存的观点").run()
+    for label in ("预览真实请求", "拒绝发送", "预览真实请求", "允许本次请求", "撤销授权"):
+        _click(app, label)
+        assert app.text_area[0].value == "尚未保存的观点"
+    _click(app, "保存为待审核观点")
+    assert app.text_area[0].value == ""
+    assert db.load_task(task.task_id).drafts[0].claim == "尚未保存的观点"
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("bad_data", [b"{", b"[]", b'{"request_id":"other"}', b"\xff"])
+def test_bad_metric_does_not_hide_other_records_or_drafts(setup_live, bad_data):
+    task, req, post = setup_live
+    allow(req)
+    saved = _save_generated(task, req)
+    second = replace(req, request_id="a" * 32)
+    allow(second)
+    consent.consume_consent(second)
+    path = db.DATA_DIR / "exports" / f"usage-{second.request_id}.json"
+    path.write_bytes(bad_data)
+    app = _writing_app()
+    assert len(app.dataframe) == 1
+    assert app.dataframe[0].value["request_id"].tolist() == [req.request_id]
+    assert any("用量" in w.value for w in app.warning)
+    assert any(t.value == saved.drafts[0].claim for t in app.text_area)
+    assert path.read_bytes() == bad_data
+    post.assert_called_once()
+
+
+def test_failed_metric_replace_keeps_existing_record(setup_live, monkeypatch):
+    from pathlib import Path
+    from core.models import GenerationResult
+
+    _, req, post = setup_live
+    result = GenerationResult(req.request_id, "{}", 10, 20, 30)
+    live_ui.record(req, result)
+    path = db.DATA_DIR / "exports" / f"usage-{req.request_id}.json"
+    original = path.read_bytes()
+
+    def interrupt(self, target):
+        raise OSError("simulated write failure")
+
+    monkeypatch.setattr(Path, "replace", interrupt)
+    with pytest.raises(OSError):
+        live_ui.record(req, replace(result, elapsed_ms=999))
+    assert path.read_bytes() == original
+    assert list(path.parent.iterdir()) == [path]
+    post.assert_not_called()
+
+
+def test_switch_evidence_isolates_unsaved_manual_text(setup_live):
+    task, _, post = setup_live
+    task.evidence.append(Evidence("e2", "p", 1, None, "Another passage", "abstract"))
+    db.save_task(task)
+    app = _writing_app()
+    app.text_area[0].set_value("第一条").run()
+    app.main.selectbox[0].select("e2").run()
+    assert app.text_area[0].value == ""
+    app.text_area[0].set_value("第二条").run()
+    app.main.selectbox[0].select("e").run()
+    assert app.text_area[0].value == "第一条"
+    post.assert_not_called()

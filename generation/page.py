@@ -47,6 +47,18 @@ def _save_generated(task, request):
     return db.save_task(replace(task, drafts=[*task.drafts, *drafts]))
 
 
+def _manual_suggestion(task, ids):
+    if task.mode != "mock":
+        return ""
+    # 彩排的单篇预填只按原文匹配，先用 C 的来源规则确认这些摘录。
+    kind = "summary" if len(ids) == 1 else "synthesis"
+    try:
+        generate(build_request(task, kind, ids, model="mock", endpoint="local://mock"))
+    except ValueError:
+        return ""
+    return rehearsal.suggested_claim(task, ids)
+
+
 def render(task_id: str) -> None:
     import streamlit as st
 
@@ -83,6 +95,8 @@ def render(task_id: str) -> None:
     with left:
         st.subheader("选择证据")
         if not current:
+            if real:
+                live_ui.discard_preview(task)
             if real and not task.papers and st.button("载入三篇演示论文（仅本地）"):
                 live_ui.import_sources(task)
                 saved("演示证据已载入，尚未发送。")
@@ -121,14 +135,28 @@ def render(task_id: str) -> None:
 
             if ids:
                 with st.expander("手写综述观点", expanded=not multiple):
-                    suggestion = "" if real else rehearsal.suggested_claim(task, ids)
-                    text = st.text_area("综述观点", suggestion, key=f"{key}:manual:{ids}:{task.revision}")
+                    # 同一任务和证据组合的手写内容独立于授权导致的数据库版本递增。
+                    buffer = f"{key}:manual:{ids}"
+                    widget = buffer + ":input"
+                    if st.session_state.pop(buffer + ":clear", False):
+                        st.session_state.pop(widget, None)
+                        st.session_state[buffer] = ""
+                    if widget not in st.session_state:
+                        if buffer not in st.session_state:
+                            st.session_state[buffer] = _manual_suggestion(task, ids)
+                        st.session_state[widget] = st.session_state[buffer]
+
+                    def remember():
+                        st.session_state[buffer] = st.session_state[widget]
+
+                    text = st.text_area("综述观点", key=widget, on_change=remember)
                     if st.button("保存为待审核观点", key=f"{key}:add:{task.revision}"):
                         if text.strip():
                             if real:
                                 live_ui.manual(task, text, ids)
                             else:
                                 rehearsal.add_claim(task, text, ids)
+                            st.session_state[buffer + ":clear"] = True
                             saved("已保存待审核观点。")
                         else:
                             st.warning("请先填写综述观点。")
