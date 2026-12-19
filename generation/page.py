@@ -7,7 +7,7 @@ from pathlib import Path
 from core import database as db, rehearsal, rehearsal_ui
 from core.navigation import navigate, review_button
 from core.models import Task
-from literature import reading, reading_ui
+from literature import reading, reading_ui, notes_ui
 from literature.evidence import distinct_evidence, resolve_evidence
 from generation import live_ui, live
 from review import page as review_page
@@ -104,7 +104,7 @@ def _writing_intent(st, key, current):
         st.session_state[intent_key] = st.session_state.get(memory_key, "")
     intent = st.text_area("这次想写什么？", key=intent_key, height=125, max_chars=4000,
                           on_change=lambda: st.session_state.update({memory_key: st.session_state[intent_key]}),
-                          placeholder="例如：写一段约 300 字的相关工作，比较强化学习和多智能体方法在代码生成中的优势与局限。")
+                          placeholder="例如：根据所选证据写一段方法说明、报告实验结果，或者解释一个局限。")
     return intent
 
 
@@ -122,8 +122,9 @@ def _evidence_workspace(st, task, key, current, evidence, papers, label, saved, 
     if ai:
         st.button("使用写作意图作为搜索词", icon=":material/auto_awesome:", disabled=not intent.strip(),
                   on_click=lambda: st.session_state.update({key + ":search:q": intent.strip()[:500]}))
+    notes = db.evidence_notes(task.task_id)
     query, terms = reading_ui.search_box(task, key + ":search",
-                                       placeholder="搜索主题、方法或研究问题",
+                                       placeholder="搜索论文、原文或我的备注",
                                        label="AI 搜索证据" if ai else "搜索证据",
                                        initial=intent.strip()[:500], assist=ai)
     selection_key = key + ":selected"
@@ -145,7 +146,8 @@ def _evidence_workspace(st, task, key, current, evidence, papers, label, saved, 
     toolbar, clear_col = st.columns([3, 1])
     toolbar.caption(f"已选择 {len(selected)} 条证据 · {len({evidence[i].paper_id for i in selected})} 篇论文")
     clear_col.button("清空", key=f"{key}:clear", disabled=not selected, on_click=clear)
-    scores = {i: reading.rank(papers[evidence[i].paper_id].title + " " + evidence[i].text, terms)
+    scores = {i: reading.rank(papers[evidence[i].paper_id].title + " " + evidence[i].text
+                              + " " + notes.get((task.task_id, i), ""), terms)
               for i in current} if query else {}
     results = [i for i in current if not query or scores[i]]
     if query:
@@ -164,6 +166,7 @@ def _evidence_workspace(st, task, key, current, evidence, papers, label, saved, 
             with action:
                 _source_button(st, key, ref, evidence, papers, "selection")
             st.text(evidence[ref].text)
+            notes_ui.editor(task.task_id, ref, notes, surface="writing")
             st.divider()
     ids = tuple(i for i in current if i in selected)
     if active := st.session_state.get(key + ":active-draft"):
@@ -207,19 +210,19 @@ def _manual_workspace(st, task, key, ids, saved):
         st.session_state.pop(widget, None)
     if widget not in st.session_state:
         st.session_state[widget] = st.session_state.get(buffer, "")
-    text = st.text_area("综述观点", key=widget, height=185, disabled=not ids,
+    text = st.text_area("段落正文", key=widget, height=185, disabled=not ids,
                         on_change=lambda: st.session_state.update({buffer: st.session_state[widget]}),
-                        placeholder="在这里写下你自己的观点。")
+                        placeholder="在这里写背景、方法、结果、讨论，或其他你需要的段落。")
     if not ids:
         st.caption("在左侧勾选要与此观点一起保存的证据。")
-    if st.button("保存为待审核观点", disabled=not (text.strip() and ids), type="primary",
+    if st.button("保存为待审核段落", disabled=not (text.strip() and ids), type="primary",
                  key=key + ":save-manual"):
         try:
             updated = live_ui.manual(task, text, ids)
             st.session_state.pop(key + ":draft-choice", None)
             st.session_state[key + ":active-draft"] = updated.drafts[-1].draft_id
             st.session_state[buffer + ":clear"] = True
-            saved("已保存待审核观点。")
+            saved("已保存待审核段落。")
         except (ValueError, RuntimeError) as exc:
             st.warning(str(exc))
 

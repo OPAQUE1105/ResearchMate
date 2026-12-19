@@ -93,9 +93,11 @@ def test_review_page(local_store):
     app.button(key="workspace-nav:review").click().run()
     assert app.session_state["workspace_page"] == "写作"
     assert not app.exception
-    next(b for b in app.button if b.label == "批准当前版本").click().run()
+    assert any(b.label == "导出当前版本" for b in app.get("download_button"))
+    from review.page import _confirm_draft_download
+    _confirm_draft_download(task.task_id, draft)
     app.get("segmented_control")[0].set_value("export").run()
-    next(b for b in app.button if b.label == "批准当前综述并允许导出").click().run()
+    next(b for b in app.button if b.label == "确认本次正文").click().run()
     assert not app.exception and not app.error
     assert any(b.label == "下载 Word" for b in app.get("download_button"))
 
@@ -150,9 +152,9 @@ def test_review_full_pdf_and_unsaved_edits(local_store, monkeypatch):
     assert target()["id"] != first["id"]
     assert target()["page"] == 2
 
-    next(field for field in app.text_area if field.label == "观点正文").set_value("修订观点")
-    next(button for button in app.button if button.label == "批准当前版本").click().run()
+    next(field for field in app.text_area if field.label == "段落正文").set_value("修订观点").run()
     assert any("未保存" in warning.value for warning in app.warning)
+    assert next(b for b in app.get("download_button") if b.label == "导出当前版本").proto.disabled
     saved = db.load_task(task.task_id).drafts[0]
     assert (saved.claim, saved.status) == ("原观点", "pending")
 
@@ -195,12 +197,41 @@ def test_task_library_read_review_export(local_store):
     click("返回证据列表")
     app.button(key="workspace-nav:review").click().run()
     assert app.text_area[0].value == "Beta"
-    click("批准当前版本")
+    from review.page import _confirm_draft_download
+    current = db.load_task(task.task_id)
+    shown = next(d for d in current.drafts if d.claim == app.text_area[0].value)
+    _confirm_draft_download(task.task_id, shown)
+    app.run()
     app.segmented_control[0].set_value("export").run()
     assert not app.get("download_button")
     click("继续审核")
     assert app.text_area[0].value == "Alpha"
-    click("批准当前版本")
+    from review.page import _confirm_draft_download
+    current = db.load_task(task.task_id)
+    shown = next(d for d in current.drafts if d.claim == app.text_area[0].value)
+    _confirm_draft_download(task.task_id, shown)
+    app.run()
     app.segmented_control[0].set_value("export").run()
-    click("批准当前综述并允许导出")
+    click("确认本次正文")
     assert app.get("download_button")[0].label == "下载 Word"
+
+
+def test_single_draft_word_keeps_bilingual_text_and_its_bibtex_key(local_store):
+    from io import BytesIO
+    from docx import Document
+    from review.exporter import export_draft_docx
+    from review.page import _confirm_draft_download
+
+    task = sample("live")
+    draft = replace(approval.create_manual_draft(task, "已保存的中文段落", ("e",)),
+                    english="The saved English paragraph.")
+    another = approval.create_manual_draft(task, "另一段绝不能导出", ("e",))
+    task = db.save_task(replace(task, drafts=[draft, another]))
+    document = Document(BytesIO(export_draft_docx(task.task_id, draft.draft_id, draft.version)))
+    content = "\n".join(p.text for p in document.paragraphs)
+    assert "已保存的中文段落" in content and "The saved English paragraph." in content
+    assert "参考文献" in content and "BibTeX 键：" in content and "另一段绝不能导出" not in content
+    _confirm_draft_download(task.task_id, draft)
+    assert [d.status for d in db.load_task(task.task_id).drafts] == ["approved", "pending"]
+    with pytest.raises(PermissionError):
+        export_draft_docx(task.task_id, draft.draft_id, draft.version + 1)

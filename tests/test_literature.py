@@ -292,19 +292,22 @@ def test_literature_page_import_save_and_return_to_evidence(source_task, monkeyp
     next(button for button in page.button if button.label == "保存证据").click().run()
     assert not page.exception
     assert not page.error
-    assert any("已保存证据" == heading.value for heading in page.subheader)
+    assert any("当前证据" == heading.value for heading in page.subheader)
     first_jump = next(button for button in page.button if button.label == "回到证据原页").key
 
-    page.text_area[0].set_value("A ball\nfalls to the ground.")
+    next(field for field in page.text_area if field.label == "选取的原文").set_value("A ball\nfalls to the ground.")
     next(button for button in page.button if button.label == "保存证据").click().run()
     assert any(message.value == "这条证据已保存。" for message in page.info)
     assert sum(button.label == "回到证据原页" for button in page.button) == 1
 
     page.number_input[0].set_value(1).run()
-    page.text_area[0].set_value("First page has its own result.")
+    next(field for field in page.text_area if field.label == "选取的原文").set_value("First page has its own result.")
     next(button for button in page.button if button.label == "保存证据").click().run()
     assert len([box for box in page.selectbox if box.label == "阅读论文"]) == 1
     assert sum(button.label == "回到证据原页" for button in page.button) == 2
+    folded = next(e for e in page.expander if e.label == "其他证据（1 条）")
+    assert not folded.proto.expanded
+    assert any(b.key == first_jump for b in folded.button)
     next(button for button in page.button if button.key == first_jump).click().run()
     assert not page.exception
     assert not page.error

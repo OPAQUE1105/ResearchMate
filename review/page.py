@@ -15,10 +15,10 @@ from core.navigation import navigate
 from literature.evidence import resolve_evidence
 from literature.pdf_parser import open_paper_pdf
 from review import approval
-from review.exporter import export_docx
+from review.exporter import export_docx, export_draft_docx
 
 _STATUS = {"pending": "待审", "approved": "已批准", "rejected": "已拒绝"}
-_KIND = {"summary": "摘要", "synthesis": "综述"}
+_KIND = {"summary": "摘要", "synthesis": "段落"}
 
 
 
@@ -95,23 +95,54 @@ def show_pdf(st, task_id, source) -> None:
     render_pdf(st, task_id, paper, item.page, item=item, jump=jump)
 
 
+def _confirm_draft_download(task_id, shown):
+    """A download confirms only the exact saved draft shown by the download button."""
+    def apply(latest):
+        current = next((d for d in latest.drafts if d.draft_id == shown.draft_id), None)
+        if current != shown:
+            raise PermissionError("草稿已变更，请重新打开当前版本。")
+        return approval.review_draft(latest, shown.draft_id, approve=True)
+    db.update_task(task_id, apply)
+
+
 def _draft_editor(st, task, draft, sources, labels) -> None:
-    key = f"{draft.draft_id}:{draft.version}"
-    with st.form(f"edit:{key}", enter_to_submit=False, border=False):
-        text = st.text_area("观点正文", draft.claim, height=160)
-        english = st.text_area("English", draft.english, height=160) if draft.english else ""
-        refs = tuple(st.multiselect("关联证据", list(labels),
-                                   default=[ref for ref in draft.evidence_ids if ref in labels],
-                                   format_func=labels.get))
-        accept = st.form_submit_button("批准当前版本", type="primary", width="stretch",
-                                       disabled=any(ref not in sources for ref in draft.evidence_ids))
-        save, reject = st.columns(2)
-        if save.form_submit_button("保存修改"):
+    key = f"review-edit:{draft.draft_id}:{draft.version}"
+    text = st.text_area("段落正文", draft.claim, height=160, key=key + ":text")
+    english = st.text_area("English", draft.english, height=160, key=key + ":en") if draft.english else ""
+    refs = tuple(st.multiselect("关联证据", list(labels),
+                               default=[ref for ref in draft.evidence_ids if ref in labels],
+                               format_func=labels.get, key=key + ":refs"))
+    dirty = (text.strip(), refs, english.strip()) != (draft.claim, draft.evidence_ids, draft.english)
+    stale = not draft.evidence_ids or any(ref not in sources for ref in draft.evidence_ids)
+
+    def confirmed():
+        try:
+            _confirm_draft_download(task.task_id, draft)
+        except (ValueError, KeyError, OSError, RuntimeError, PermissionError) as error:
+            st.session_state[key + ":notice"] = str(error)
+
+    if message := st.session_state.pop(key + ":notice", None):
+        st.warning(message)
+    data = b""
+    if dirty:
+        st.warning("还有未保存的修改。请先保存，再导出这段的新版本。")
+    elif not stale:
+        try:
+            data = export_draft_docx(task.task_id, draft.draft_id, draft.version)
+        except (ValueError, KeyError, OSError, RuntimeError, PermissionError) as error:
+            st.warning(f"暂时无法导出：{error}")
+    st.download_button("导出当前版本", data, f"ResearchMate-{draft.draft_id[:8]}-v{draft.version}.docx",
+                       mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                       type="primary", width="stretch", disabled=not data, on_click=confirmed,
+                       key=key + ":download",
+                       help="下载当前这段，并标记它已确认；不会确认或导出其他段落。")
+    save, reject = st.columns(2)
+    if save.button("保存修改", key=key + ":save", disabled=not dirty):
+        try:
             updated = approval.edit_draft(task, draft.draft_id, text, refs)
             if english.strip() != draft.english:
                 if not english.strip():
-                    st.warning("请保留英文段落。")
-                    return
+                    raise ValueError("请保留英文段落。")
                 current = next(d for d in updated.drafts if d.draft_id == draft.draft_id)
                 replacement = replace(current, english=english.strip(), version=max(current.version, draft.version + 1),
                                       status="pending")
@@ -120,27 +151,22 @@ def _draft_editor(st, task, draft, sources, labels) -> None:
             if updated != task:
                 db.save_task(updated)
                 st.rerun()
-            st.info("没有需要保存的修改。")
-        if accept:
-            if (text.strip(), refs, english.strip()) != (draft.claim, draft.evidence_ids, draft.english):
-                st.warning("还有未保存的修改。先保存，再批准新版本。")
-            else:
-                db.save_task(approval.review_draft(task, draft.draft_id, approve=True))
-                st.rerun()
-        if reject.form_submit_button("拒绝观点"):
-            db.save_task(approval.review_draft(task, draft.draft_id, approve=False))
-            st.rerun()
+        except (ValueError, OSError, RuntimeError) as error:
+            st.warning(str(error))
+    if reject.button("不采用本段", key=key + ":reject", disabled=dirty):
+        db.save_task(approval.review_draft(task, draft.draft_id, approve=False))
+        st.rerun()
 
 
 def _export_panel(st, task) -> None:
     st.title("导出 Word")
-    st.caption(f"{task.name} · 仅导出已批准的综述，摘要和已拒绝观点不计入正文。")
+    st.caption(f"{task.name} · 仅导出已确认的正文段落，独立阅读摘要和不采用的段落不计入。")
     included = approval.body(task)
     if not included:
-        st.info("添加一条综述观点后，即可开始审批。")
+        st.info("先保存一段正文，再来确认导出。")
         return
     pending = sum(draft.status != "approved" for draft in included)
-    with st.expander(f"查看本次正文 · {len(included)} 条综述观点", expanded=True):
+    with st.expander(f"查看本次正文 · {len(included)} 条正文段落", expanded=True):
         for number, draft in enumerate(included, 1):
             st.caption(f"观点 {number} · {_STATUS[draft.status]} · 版本 {draft.version}")
             st.write(draft.claim)
@@ -149,7 +175,7 @@ def _export_panel(st, task) -> None:
         st.button("继续审核", type="primary", on_click=navigate, args=("review",))
         return
     if not approval.can_export(task):
-        if st.button("批准当前综述并允许导出", type="primary"):
+        if st.button("确认本次正文", type="primary"):
             db.save_task(approval.approve_export(task))
             st.rerun()
         return
@@ -188,7 +214,7 @@ def render_panel(task_id: str, *, exporting=False):
         drafts = {draft.draft_id: draft for draft in task.drafts}
         first_pending = next((i for i, d in enumerate(task.drafts) if d.status == "pending"), 0)
         selected = st.selectbox(
-            "当前观点", list(drafts), index=first_pending, key=f"review-draft:{task_id}",
+            "当前段落", list(drafts), index=first_pending, key=f"review-draft:{task_id}",
             format_func=lambda ref: f"{_STATUS[drafts[ref].status]} · "
                                     f"{_KIND[drafts[ref].kind]} · {drafts[ref].claim[:50]}",
         )
@@ -197,7 +223,7 @@ def render_panel(task_id: str, *, exporting=False):
         source = _select_evidence(st, draft, sources)
         _draft_editor(st, task, draft, sources, labels)
     else:
-        st.info("还没有草稿。请先在写作页保存一段观点。")
+        st.info("还没有草稿。请先在写作页保存一个段落。")
         st.button("开始写作", on_click=navigate, args=("写作",))
     return source
 

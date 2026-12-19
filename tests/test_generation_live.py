@@ -212,14 +212,14 @@ def test_manual_mode_keeps_evidence_and_unsaved_text_without_network(setup_live)
     outer = app.main.get("column")
     right = next(c for c in outer if any(r.key == method for r in c.radio))
     assert any(b.label == "生成草稿" for b in right.button)
-    assert not any(t.label == "综述观点" for t in app.text_area)
+    assert not any(t.label == "段落正文" for t in app.text_area)
     app.radio(key=method).set_value("自己写").run()
     assert app.checkbox(key=f"writing:{task.task_id}:pick:e").value
     assert not any(b.label == "生成草稿" for b in app.button)
     right = next(c for c in app.main.get("column") if any(r.key == method for r in c.radio))
-    assert any(t.label == "综述观点" for t in right.text_area)
+    assert any(t.label == "段落正文" for t in right.text_area)
     assert not app.chat_input
-    manual = lambda: next(t for t in app.text_area if t.label == "综述观点")
+    manual = lambda: next(t for t in app.text_area if t.label == "段落正文")
     manual().set_value("尚未保存的观点").run()
     next(b for b in app.button if b.label == "搜索").click().run()
     post.assert_not_called()
@@ -227,7 +227,7 @@ def test_manual_mode_keeps_evidence_and_unsaved_text_without_network(setup_live)
     assert app.text_area(key=f"writing:{task.task_id}:intent").value == "写一段英文方法分析"
     app.radio(key=method).set_value("自己写").run()
     assert manual().value == "尚未保存的观点"
-    _click(app, "保存为待审核观点")
+    _click(app, "保存为待审核段落")
     assert manual().value == ""
     assert db.load_task(task.task_id).drafts[0].claim == "尚未保存的观点"
     post.assert_not_called()
@@ -280,7 +280,7 @@ def test_switch_evidence_isolates_unsaved_manual_text(setup_live):
     app = _writing_app()
     _prepare(app, task)
     app.radio(key=f"writing:{task.task_id}:method").set_value("自己写").run()
-    manual = lambda: next(t for t in app.text_area if t.label == "综述观点")
+    manual = lambda: next(t for t in app.text_area if t.label == "段落正文")
     manual().set_value("第一条").run()
     app.checkbox(key=f"writing:{task.task_id}:pick:e2").check().run()
     app.checkbox(key=f"writing:{task.task_id}:pick:e").uncheck().run()
@@ -409,3 +409,25 @@ def test_model_settings_user_key_and_custom_endpoint(setup_live):
     _click(app, "清除密钥")
     assert config.load_settings()["CUSTOM_API_KEY"] == ""
     assert app.text_input(key="model-key:custom").value == ""
+
+
+def test_evidence_note_is_editable_and_searches_locally_without_model_disclosure(setup_live):
+    task, _, post = setup_live
+    task.papers.append(Paper("Other", "Zhao", paper_id="p2"))
+    task.evidence.append(Evidence("e2", "p2", 1, None, "Other text", "abstract"))
+    task = db.save_task(task)
+    app = _writing_app()
+    field = f"evidence-note:writing:{task.task_id}:e:text"
+    app.text_area(key=field).set_value("过滤词 cedar 私密备注不可外发")
+    _click(app, "保存备注")
+    assert db.evidence_notes(task.task_id)[(task.task_id, "e")] == "过滤词 cedar 私密备注不可外发"
+    assert db.load_task(task.task_id) == task
+    post.return_value.json.return_value["choices"][0]["message"]["content"] = '{"terms":["unrelated"]}'
+    app.text_input(key=f"writing:{task.task_id}:search:q").set_value("cedar")
+    _click(app, "搜索")
+    assert app.checkbox(key=f"writing:{task.task_id}:pick:e")
+    assert not any(c.key == f"writing:{task.task_id}:pick:e2" for c in app.checkbox)
+    payload = post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert "cedar" in payload and "私密备注不可外发" not in payload and "Test sentence" not in payload
+    db.delete_task(task.task_id)
+    assert db.evidence_notes(task.task_id) == {}

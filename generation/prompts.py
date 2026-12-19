@@ -104,7 +104,8 @@ def _prompt(task, kind, ids, intent="", *, include_context=True):
     if intent:
         if not isinstance(intent, str) or len(intent) > 40000 or not intent.strip():
             raise ValueError("请输入有效的写作意图。")
-        goal = ("围绕用户写作意图撰写一段完整连贯的学术段落，输出一条包含完整段落的 claim。"
+        goal = ("按照用户指定的论文用途写一段完整连贯的学术段落，输出一条包含完整段落的 claim。"
+                "可以写背景、方法说明、实验结果或讨论，不默认写成文献综述，也不要强行比较论文。"
                 "默认撰写对应的中文和英文各一段，两版内容和证据一致，遵循用户的篇幅和文体要求。"
                 "证据不足时只写能支持的部分。用户写作意图：" + json.dumps(intent, ensure_ascii=False)
                 + "。")
