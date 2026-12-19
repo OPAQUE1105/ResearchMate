@@ -292,20 +292,19 @@ def test_literature_page_import_save_and_return_to_evidence(source_task, monkeyp
     next(button for button in page.button if button.label == "保存证据").click().run()
     assert not page.exception
     assert not page.error
-    assert any("当前证据" == heading.value for heading in page.subheader)
-    first_jump = next(button for button in page.button if button.label == "回到证据原页").key
+    assert any("当前标记" in h.value for h in page.markdown)
+    first_jump = next(button for button in page.button if button.label == "回到画线处").key
 
     next(field for field in page.text_area if field.label == "选取的原文").set_value("A ball\nfalls to the ground.")
     next(button for button in page.button if button.label == "保存证据").click().run()
-    assert any(message.value == "这条证据已保存。" for message in page.info)
-    assert sum(button.label == "回到证据原页" for button in page.button) == 1
+    assert sum(button.label == "回到画线处" for button in page.button) == 1
 
     page.number_input[0].set_value(1).run()
     next(field for field in page.text_area if field.label == "选取的原文").set_value("First page has its own result.")
     next(button for button in page.button if button.label == "保存证据").click().run()
     assert len([box for box in page.selectbox if box.label == "阅读论文"]) == 1
-    assert sum(button.label == "回到证据原页" for button in page.button) == 2
-    folded = next(e for e in page.expander if e.label == "其他证据（1 条）")
+    assert sum(button.label == "回到画线处" for button in page.button) == 2
+    folded = next(e for e in page.expander if e.label == "PDF 标记（1 条）")
     assert not folded.proto.expanded
     assert any(b.key == first_jump for b in folded.button)
     next(button for button in page.button if button.key == first_jump).click().run()
@@ -428,7 +427,7 @@ def test_reading_ai_overview_and_search(source_task, local_store, monkeypatch):
     assert post.call_count == 4
 
 
-def test_pdf_annotation_and_saved_evidence_are_independent(source_task, local_store):
+def test_pdf_annotation_becomes_evidence_without_losing_its_mark_or_note(source_task, local_store):
     from html import unescape
     import json
     import re
@@ -447,7 +446,7 @@ def test_pdf_annotation_and_saved_evidence_are_independent(source_task, local_st
     click("打开")
     app.number_input[0].set_value(3).run()
     next(t for t in app.text_area if t.label == "选取的原文").set_value("A ball falls to the ground.")
-    next(t for t in app.text_input if t.label == "批注备注（可选）").set_value("个人提示：以后比较运动")
+    next(t for t in app.text_input if t.label == "备注（可选）").set_value("个人提示：以后比较运动")
     click("画线并保存批注")
     assert not database.load_task(task.task_id).evidence
     note, = annotations.for_paper(task.task_id, paper.paper_id, paper.version)
@@ -461,16 +460,24 @@ def test_pdf_annotation_and_saved_evidence_are_independent(source_task, local_st
     assert any("data-rm-active-annotation=" in node.value for node in app.html)
     with pdf_parser.open_paper_pdf(paper) as check:
         assert len(check) == 3
-    assert not any(b.label == "加入证据库" for b in app.button)
-    next(t for t in app.text_area if t.label == "选取的原文").set_value("A ball falls to the ground.")
-    next(t for t in app.text_input if t.label == "摘录所在页").set_value("3")
-    click("保存证据")
+    click("加入证据库")
     item, = database.load_task(task.task_id).evidence
+    marked, = annotations.for_paper(task.task_id, paper.paper_id, paper.version)
+    assert marked.annotation_id == note.annotation_id and marked.evidence_id == item.evidence_id
     assert item.page == 3 and item.text == note.text
-    assert (task.task_id, item.evidence_id) not in database.evidence_notes(task.task_id)
+    assert database.evidence_notes(task.task_id)[(task.task_id, item.evidence_id)] == note.note
+    click("编辑备注")
+    next(t for t in app.text_area if t.label == "备注").set_value("两处共用的备注")
+    click("保存备注")
+    assert annotations.for_paper(task.task_id, paper.paper_id, paper.version)[0].note == "两处共用的备注"
+    click("移出证据库")
+    assert not database.load_task(task.task_id).evidence
+    marked, = annotations.for_paper(task.task_id, paper.paper_id, paper.version)
+    assert marked.annotation_id == note.annotation_id and marked.evidence_id is None
+    assert marked.note == "两处共用的备注"
     click("删除画线批注")
     assert not annotations.for_paper(task.task_id, paper.paper_id, paper.version)
-    assert database.load_task(task.task_id).evidence == [item]
+
 
 def test_pdf_click_resets_sidebar_and_allows_consecutive_underlines(source_task, local_store):
     import json
@@ -522,3 +529,36 @@ def test_pdf_click_resets_sidebar_and_allows_consecutive_underlines(source_task,
     assert not next(t.value for t in app.text_area if t.label == "选取的原文")
     assert [a.page for a in annotations.for_paper(task.task_id, paper.paper_id, paper.version)] == [1, 3]
     assert not database.load_task(task.task_id).evidence
+
+def test_legacy_pdf_evidence_is_clickable_and_keeps_one_note(source_task, local_store):
+    import json
+    import re
+    from html import unescape
+    from literature import annotations
+    from streamlit.components.v2.bidi_component.main import _make_trigger_id
+
+    source, task = source_task
+    paper = pdf_parser.import_paper(Task("Temp", "Sample"), task.papers[0], source)
+    task = database.save_task(replace(task, papers=[paper]))
+    item = create_evidence(task, paper.paper_id, 1, "First page has its own result.")
+    task = database.save_task(replace(task, evidence=[item]))
+    database.save_evidence_note(task.task_id, item.evidence_id, "旧版已有备注", expected="")
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+    app.button(key="workspace-nav:sources").click().run()
+    next(b for b in app.button if b.label == "打开").click().run()
+    marker = next(h.value for h in app.html if "data-rm-pdf-target=" in h.value)
+    payload = json.loads(unescape(re.search(r'data-rm-pdf-target="([^"]+)"', marker)[1]))
+    mark, = payload["underlines"]
+    assert mark["marks"] and mark["id"] == f"evidence:{item.evidence_id}"
+    component = next(e for e in app.get("bidi_component") if "rm-selection" in e.proto.id)
+    states = app._tree.get_widget_states()
+    event = states.widgets.add()
+    event.id = _make_trigger_id(component.proto.id, "events")
+    event.json_trigger_value = json.dumps([{"event": "annotation", "value": mark["id"]}])
+    app._run(states)
+    assert not app.exception and not app.error
+    assert any(t.value == "旧版已有备注" for t in app.text)
+    assert any(b.label == "移出证据库" for b in app.button)
+    annotations.update_evidence_note(task.task_id, item.evidence_id, "新的同一份备注", expected="旧版已有备注")
+    assert annotations.for_paper(task.task_id, paper.paper_id, paper.version)[0].note == "新的同一份备注"
+    assert database.load_task(task.task_id).evidence == [item]

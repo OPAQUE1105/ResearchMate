@@ -6,11 +6,11 @@ from functools import partial
 from core import database as db, rehearsal, rehearsal_ui
 from core.navigation import navigate, review_button
 from core.models import Task
-from literature import reading, reading_ui, notes_ui
+from literature import annotations, reading, reading_ui, notes_ui
 from literature.evidence import distinct_evidence, resolve_evidence
 from generation import live_ui, live
 from review import approval, page as review_page
-from literature.page import _selection as _pdf_selection
+from literature.page import _selection as _pdf_selection, annotation_search_results
 from generation.prompts import build_request
 from generation.qwen_client import generate
 from generation.summary import parse_summary
@@ -116,7 +116,7 @@ def _evidence_workspace(st, task, key, current, evidence, papers, label, *, inte
     if ai:
         st.button("使用写作意图作为搜索词", icon=":material/auto_awesome:", disabled=not intent.strip(),
                   on_click=lambda: st.session_state.update({key + ":search:q": intent.strip()[:500]}))
-    notes = db.evidence_notes(task.task_id)
+    notes = annotations.evidence_notes(task)
     query, terms = reading_ui.search_box(task, key + ":search",
                                        placeholder="搜索论文、原文或我的备注",
                                        label="AI 搜索证据" if ai else "搜索证据",
@@ -144,7 +144,10 @@ def _evidence_workspace(st, task, key, current, evidence, papers, label, *, inte
                 _source_button(st, key, ref, evidence, papers, "selection")
             notes_ui.editor(task.task_id, ref, notes, surface="writing")
             st.divider()
-
+    if query:
+        _, ordinary = annotations.search_index(task)
+        hits = [m for m in ordinary if reading.rank(" ".join((papers[m.paper_id].title, m.text, m.note)), terms)]
+        annotation_search_results(task, hits, surface="writing")
 
 
 def _set_reference(st, key, ref, include):
@@ -162,7 +165,7 @@ def _reference_list(st, task, key, refs, evidence, papers, label):
     if not refs:
         st.caption("从左边找到原文，再点「加入本段引用」。")
         return
-    notes = db.evidence_notes(task.task_id)
+    notes = annotations.evidence_notes(task)
     for ref in refs:
         with st.container(border=True):
             st.caption(label(ref))

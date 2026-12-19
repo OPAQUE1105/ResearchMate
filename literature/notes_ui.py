@@ -1,11 +1,21 @@
 """Private evidence annotations, separate from original quotations."""
 import streamlit as st
-from core import database
+from functools import partial
+from literature import annotations
 
 
 def editor(task_id, evidence_id, notes, *, surface):
     key = f"evidence-note:{surface}:{task_id}:{evidence_id}"
     previous = notes.get((task_id, evidence_id), "")
+    _editor(key, previous, partial(annotations.update_evidence_note, task_id, evidence_id))
+
+
+def mark_editor(task_id, mark):
+    key = f"mark-note:{task_id}:{mark.annotation_id}"
+    _editor(key, mark.note, partial(annotations.update_note, task_id, mark.annotation_id))
+
+
+def _editor(key, previous, save_note):
     open_key = key + ":open"
     if not st.session_state.get(open_key, False):
         if previous:
@@ -27,7 +37,7 @@ def editor(task_id, evidence_id, notes, *, surface):
             st.rerun()
         if submitted:
             try:
-                database.save_evidence_note(task_id, evidence_id, value, expected=previous)
+                save_note(value, expected=previous)
             except (KeyError, ValueError, RuntimeError) as exc:
                 st.warning(str(exc))
             else:
