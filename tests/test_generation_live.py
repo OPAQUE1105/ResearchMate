@@ -547,7 +547,7 @@ def test_switch_saved_draft_handles_stale_display_labels_and_common_prefix(setup
     assert db.load_task(task.task_id).drafts == task.drafts
     post.assert_not_called()
 
-def test_writing_search_finds_ordinary_and_updated_annotation_notes_privately(setup_live):
+def test_writing_search_does_not_include_ordinary_annotation_notes(setup_live):
     import pymupdf
     from core.models import Metadata
     from literature import annotations, pdf_parser
@@ -563,19 +563,20 @@ def test_writing_search_finds_ordinary_and_updated_annotation_notes_privately(se
     app = _writing_app()
     app.text_input(key=f"writing:{task.task_id}:search:q").set_value("pine")
     _click(app, "搜索")
-    assert any(b.label == "查看批注" for b in app.button)
+    assert not any(b.label == "查看批注" for b in app.button)
+    assert not any(mark.note in t.value for t in app.text)
     assert [item.evidence_id for item in db.load_task(task.task_id).evidence] == ["e"]
     assert "私密备注其余内容" not in post.call_args.kwargs["json"]["messages"][0]["content"]
-    _click(app, "查看批注")
-    assert any(t.value == mark.note for t in app.text)
-    evidence_id = annotations.promote(task.task_id, mark.annotation_id)
-    annotations.update_note(task.task_id, mark.annotation_id, "maple 更新后的私密备注", expected=mark.note)
-    app = _writing_app()
-    app.text_input(key=f"writing:{task.task_id}:search:q").set_value("maple")
-    _click(app, "搜索")
-    assert app.button(key=f"writing:{task.task_id}:add:{evidence_id}")
-    assert not any(b.label == "查看批注" for b in app.button)
-    assert "更新后的私密备注" not in post.call_args.kwargs["json"]["messages"][0]["content"]
+    app.button(key="workspace-nav:sources").click().run()
+    marked = next(b for b in app.button if b.label == "打开" and paper.paper_id in b.key)
+    marked.click().run()
+    search = next(w for w in app.text_input if w.label == "搜索批注")
+    search.set_value("not-found").run()
+    assert not any(mark.note in t.value for t in app.text)
+    next(w for w in app.text_input if w.label == "搜索批注").set_value("pine").run()
+    assert any(mark.note in t.value for t in app.text)
+    post.assert_called_once()
+
 
 def test_single_reference_list_saves_manual_changes_and_reflects_actual_ai_citations(setup_live):
     task, _, post = setup_live

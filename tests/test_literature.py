@@ -428,7 +428,7 @@ def test_reading_ai_overview_and_search(source_task, local_store, monkeypatch):
     assert post.call_count == 4
 
 
-def test_pdf_annotation_is_independent_until_promoted(source_task, local_store):
+def test_pdf_annotation_and_saved_evidence_are_independent(source_task, local_store):
     from html import unescape
     import json
     import re
@@ -461,11 +461,13 @@ def test_pdf_annotation_is_independent_until_promoted(source_task, local_store):
     assert any("data-rm-active-annotation=" in node.value for node in app.html)
     with pdf_parser.open_paper_pdf(paper) as check:
         assert len(check) == 3
-    click("加入证据库")
+    assert not any(b.label == "加入证据库" for b in app.button)
+    next(t for t in app.text_area if t.label == "选取的原文").set_value("A ball falls to the ground.")
+    next(t for t in app.text_input if t.label == "摘录所在页").set_value("3")
+    click("保存证据")
     item, = database.load_task(task.task_id).evidence
     assert item.page == 3 and item.text == note.text
-    assert database.evidence_notes(task.task_id)[(task.task_id, item.evidence_id)] == note.note
-    assert annotations.promote(task.task_id, note.annotation_id) == item.evidence_id
+    assert (task.task_id, item.evidence_id) not in database.evidence_notes(task.task_id)
     click("删除画线批注")
     assert not annotations.for_paper(task.task_id, paper.paper_id, paper.version)
     assert database.load_task(task.task_id).evidence == [item]

@@ -1,9 +1,8 @@
 """Local PDF underlines, separate from the evidence used for writing."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from uuid import uuid4
 
 from core import database as db
-from literature.evidence import create_evidence, resolve_evidence
 from literature.pdf_parser import read_paper_page
 
 
@@ -38,34 +37,6 @@ def for_paper(task_id: str, paper_id: str, version: int) -> list[Annotation]:
         ).fetchall()
     return [Annotation(*row) for row in rows]
 
-
-
-def search_index(task):
-    """Local note text for existing evidence plus separately searchable underlines."""
-    with db._connect(db._path) as conn:
-        rows = conn.execute(
-            f"SELECT {_FIELDS} FROM paper_annotations WHERE task_id=? ORDER BY rowid DESC",
-            (task.task_id,),
-        ).fetchall()
-    versions = {(p.paper_id, p.version) for p in task.papers}
-    def location(item):
-        return item.paper_id, item.paper_version, item.page, _normalized(item.text)
-    evidence = {}
-    for item in task.evidence:
-        if item.page is not None:
-            evidence.setdefault(location(item), []).append(item.evidence_id)
-    linked, standalone = {}, []
-    for row in rows:
-        mark = Annotation(*row)
-        if (mark.paper_id, mark.paper_version) not in versions:
-            continue
-        refs = evidence.get(location(mark), ())
-        if refs:
-            for ref in refs:
-                linked[ref] = mark.note
-        else:
-            standalone.append(mark)
-    return linked, standalone
 
 
 def _find(conn, task_id, annotation_id):
@@ -114,27 +85,3 @@ def delete(task_id: str, annotation_id: str) -> None:
         if not conn.execute("DELETE FROM paper_annotations WHERE task_id=? AND annotation_id=?",
                             (task_id, annotation_id)).rowcount:
             raise ValueError("这条批注已不存在。")
-
-
-def matching_evidence(task, annotation):
-    return next((e for e in task.evidence if (e.paper_id, e.paper_version, e.page, _normalized(e.text)) ==
-                 (annotation.paper_id, annotation.paper_version, annotation.page, annotation.text)), None)
-
-
-def promote(task_id: str, annotation_id: str) -> str:
-    """Explicitly copy a local annotation into writing evidence without consuming the annotation."""
-    with db._connect(db._path, write=True) as conn:
-        item = _find(conn, task_id, annotation_id)
-        task = db._read(conn, task_id)
-        paper = next((p for p in task.papers if p.paper_id == item.paper_id and p.version == item.paper_version), None)
-        if paper is None:
-            raise ValueError("来源已换版，不能将旧批注加入当前证据。")
-        evidence = matching_evidence(task, item)
-        if evidence is None:
-            evidence = create_evidence(task, item.paper_id, item.page, item.text)
-            saved = db._write(conn, replace(task, evidence=[*task.evidence, evidence]), task)
-            resolve_evidence(saved, evidence.evidence_id)
-        if item.note:
-            conn.execute("INSERT OR IGNORE INTO evidence_notes VALUES (?, ?, ?)",
-                         (task_id, evidence.evidence_id, item.note))
-        return evidence.evidence_id
