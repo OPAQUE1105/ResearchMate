@@ -83,7 +83,7 @@ class GenerationRequest:
     prompt: str
     evidence_ids: tuple[str, ...]
     endpoint: str
-    max_tokens: int
+    max_tokens: int | None
     reading_input: str = ""
     writing_intent: str = ""
     include_context: bool = True

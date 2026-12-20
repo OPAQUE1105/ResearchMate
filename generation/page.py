@@ -34,7 +34,7 @@ def save_changes(task: Task, edits: dict[str, str]) -> Task:
     return replace(task, drafts=drafts, approvals=approvals)
 
 
-def _save_generated(task, request, *, revision_of=None, english_only=False, writing_context=None):
+def _save_generated(task, request, *, revision_of=None, english_only=False, writing_context=None, omitted=None):
     # 真实请求在消费授权时核对最新任务、原文和文件，模拟路径没有授权步骤。
     if request.mode == "mock":
         for ref in request.evidence_ids:
@@ -48,7 +48,8 @@ def _save_generated(task, request, *, revision_of=None, english_only=False, writ
         except OSError:
             pass  # 用量记录写入失败不影响保存草稿。
     drafts = ([parse_summary(task, request, result)] if request.kind == "summary"
-              else parse_synthesis(task, request, result))
+              else parse_synthesis(task, request, result,
+                                   omitted=omitted if revision_of is None and request.mode == "live" else None))
     if request.writing_intent:
         # 多条返回共用编辑框，仍保留各自的证据分配。
         refs = tuple(dict.fromkeys(ref for draft in drafts for ref in draft.evidence_ids))
@@ -139,8 +140,7 @@ def _evidence_workspace(st, task, key, current, evidence, papers, label, *, inte
     notes = annotations.evidence_notes(task)
     query, terms = reading_ui.search_box(task, key + ":search",
                                        placeholder="搜索论文、原文或我的备注",
-                                       label="AI 搜索证据" if ai else "搜索证据",
-                                       initial=intent.strip()[:500], assist=ai)
+                                       label="搜索证据", initial=intent.strip()[:500])
     selection_key = key + ":selected"
     selected = set(st.session_state.get(selection_key, [])) & set(current)
 
@@ -205,7 +205,7 @@ def _generate_workspace(st, task, key, ids, intent, saved):
         context = st.checkbox("附加相关背景", key=key + ":context")
         start = st.button("生成草稿", type="primary", width="stretch",
                           disabled=not ids, key=key + ":generate")
-        st.caption("先预览，再决定是否发送。默认只使用所选摘录和写作意图。")
+        st.caption("点击后发送写作意图和所选摘录；仅在勾选时附加相关背景。")
         if start and not intent.strip():
             st.info("先填一句这段想写什么。")
             return
@@ -213,12 +213,14 @@ def _generate_workspace(st, task, key, ids, intent, saved):
         request = live_ui.writing_request(task, "write", ids, goal, start, "生成草稿",
                                           include_context=context)
         if request:
+            omitted = []
             with st.spinner("正在根据论文撰写…"):
-                updated = _save_generated(task, request, writing_context=(goal, []))
+                updated = _save_generated(task, request, writing_context=(goal, []), omitted=omitted)
             result = updated.drafts[-1]
             st.session_state[key + ":active-draft"] = result.draft_id
             st.session_state[key + ":sync-refs"] = result.evidence_ids
-            saved("草稿已生成，请逐条核对原文。")
+            saved(f"已保存有引用的部分；{len(omitted)} 条无引用观点未写入。请逐条核对原文。"
+                  if omitted else "草稿已生成，请逐条核对原文。")
     except (ValueError, RuntimeError, PermissionError) as exc:
         st.warning(str(exc))
 
@@ -424,10 +426,10 @@ def _revise_paragraph(st, task, key, draft, text, english, selected_refs, saved)
     context = st.checkbox("附加相关背景", key=request_key + ":context")
     history = history[-7:]
     share_history = bool(history) and st.checkbox("附加之前的修改要求", key=request_key + ":history")
-    submitted = st.button("预览修改请求", type="primary", disabled=not selected_refs, key=request_key + ":preview")
+    submitted = st.button("修改这段", type="primary", disabled=not selected_refs, key=request_key + ":preview")
     if not selected_refs:
         st.caption("先加入一条有效引用，再发送修改要求。")
-    st.caption("本次将预览原写作意图、当前中英文、修改要求和所选证据。")
+    st.caption("点击后发送原写作意图、当前中英文、修改要求和所选证据。")
     if history:
         with st.expander("之前的修改要求"):
             for message in history:

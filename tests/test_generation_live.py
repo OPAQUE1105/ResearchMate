@@ -62,6 +62,34 @@ def test_one_call_and_replay(setup_live):
     assert "fake-test-key" not in metrics and "Test sentence" not in metrics
 
 
+@pytest.mark.parametrize(("response", "code", "notice"), [
+    ({"choices": [{"finish_reason": "length", "message": {"content": "secret partial text"}}]},
+     "length", "输出上限"),
+    ({"choices": [{"finish_reason": "stop", "message": {"reasoning_content": "secret partial text"}}]},
+     "reasoning_only", "只返回了推理过程"),
+    ({"choices": [{"finish_reason": "stop", "message": {"content": "   "}}]},
+     "empty_content", "没有返回正文"),
+    ({"choices": [{"finish_reason": "content_filter"}]},
+     "filtered", "拦截"),
+    ({"unexpected": "secret partial text"}, "invalid_response", "返回格式不兼容"),
+    ({"choices": [{"finish_reason": "other", "message": {"content": "secret partial text"}}]},
+     "unexpected_finish", "没有按预期结束"),
+])
+def test_incomplete_response_is_classified_without_logging_content(setup_live, caplog, response, code, notice):
+    task, request, post = setup_live
+    task = live_ui.manual(task, "原有内容", ("e",))
+    post.return_value.json.return_value = response
+    allow(request)
+    with pytest.raises(RuntimeError, match=notice) as error:
+        _save_generated(task, request)
+    assert "已保留原草稿" in str(error.value)
+    assert f"code={code}" in caplog.text
+    assert "secret partial text" not in caplog.text + str(error.value)
+    assert db.load_task(task.task_id).drafts == task.drafts
+    assert db.load_task(task.task_id).consents[-1].outcome == "received"
+    post.assert_called_once()
+
+
 @pytest.mark.parametrize("case", ["none", "deny", "revoke", "changed", "redirect", "prompt", "context"])
 def test_no_send(setup_live, case):
     task, req, post = setup_live
@@ -121,10 +149,25 @@ def _click(app, label):
     assert not app.exception and not app.error
 
 
+def _search(app, mode):
+    method = next((w for w in app.segmented_control if w.label == "搜索方式"), None)
+    if method and method.value != mode:
+        method.set_value(mode).run()
+    _click(app, "搜索")
+
+
+def _ai_search(app):
+    _search(app, "AI")
+    assert not any(b.label == "仅同意本次发送" for b in app.button)
+
+
 def _authorize(app, label):
     _click(app, label)
-    assert any(b.label == "拒绝发送" for b in app.button)
-    _click(app, "仅同意本次发送")
+    if label in ("生成草稿", "修改这段", "补生成英文"):
+        assert not any(b.label == "仅同意本次发送" for b in app.button)
+    else:
+        assert any(b.label == "拒绝发送" for b in app.button)
+        _click(app, "仅同意本次发送")
 
 
 def _prepare(app, task, ids=("e",)):
@@ -133,26 +176,74 @@ def _prepare(app, task, ids=("e",)):
         app.button(key=f"writing:{task.task_id}:add:{ref}").click().run()
 
 
+@pytest.mark.parametrize(("returned", "notice"), [
+    (["E1"], ""),
+    (["E2"], "不在本段所选证据"),
+    (["E1", "E1"], "重复引用"),
+    ([], "没有为其中一条观点提供引用"),
+    ([1], "编号格式不正确"),
+])
+def test_interactive_writing_resolves_only_selected_short_citations(setup_live, returned, notice):
+    task, _, _ = setup_live
+    long_id = "2fb2ec21459d440f914e878b0dfaec74"
+    first = replace(task.evidence[0], evidence_id=long_id)
+    other = replace(first, evidence_id="not-selected", text="Other sentence")
+    task = db.save_task(replace(task, evidence=[first, other]))
+    model, endpoint = live.configuration()
+    req = build_request(task, "synthesis", (long_id,), model=model, endpoint=endpoint, intent="写个简短段落")
+    assert '"evidence_id": "E1"' in req.prompt
+    assert long_id not in req.prompt and "not-selected" not in req.prompt
+    from core.models import GenerationResult
+    from generation.synthesis import parse_synthesis
+    result = GenerationResult(req.request_id, json.dumps({"claims": [
+        {"claim": "观点", "english": "Claim.", "evidence_ids": returned}
+    ]}), elapsed_ms=0)
+    if notice:
+        with pytest.raises(ValueError, match=notice):
+            parse_synthesis(task, req, result)
+    else:
+        assert parse_synthesis(task, req, result)[0].evidence_ids == (long_id,)
+
+
 def test_clicks(setup_live):
     task, req, post = setup_live
     app = _writing_app()
     assert next(b for b in app.button if b.label == "生成草稿").disabled
     _prepare(app, task)
     post.assert_not_called()
-    _click(app, "生成草稿")
-    post.assert_not_called()
-    preview = json.loads(app.json[0].value)
-    assert "fake-test-key" not in str(preview)
-    assert any(req.endpoint in item.value and req.model in item.value for item in app.text)
-    assert any(c.value == preview["messages"][0]["content"] for c in app.code)
-    _click(app, "仅同意本次发送")
-    assert preview == post.call_args.kwargs["json"]
+    post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
+        {"claims": [{"claim": "测试结果", "english": "Test result.", "evidence_ids": ["E1"]}]})
+    _authorize(app, "生成草稿")
+    post.assert_called_once()
+    assert "max_tokens" not in post.call_args.kwargs["json"]
+    app.run()
     post.assert_called_once()
     prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
     assert "写一段英文方法分析" in prompt and "Test sentence" in prompt
     assert [c.status for c in db.load_task(task.task_id).consents] == ["consumed"]
     assert any(t.value == "测试结果" for t in app.text_area)
     assert any(t.value == "Test result." for t in app.text_area)
+
+
+@pytest.mark.parametrize("has_cited_claim", [True, False])
+def test_new_draft_keeps_only_cited_claims_and_reports_omission(setup_live, has_cited_claim):
+    task, _, post = setup_live
+    app = _writing_app()
+    _prepare(app, task)
+    claims = [{"claim": "无引用观点", "english": "No source.", "evidence_ids": []}]
+    if has_cited_claim:
+        claims.append({"claim": "有引用观点", "english": "With source.", "evidence_ids": ["E1"]})
+    post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps({"claims": claims})
+    _authorize(app, "生成草稿")
+    saved = db.load_task(task.task_id)
+    if has_cited_claim:
+        draft, = saved.drafts
+        assert draft.claim == "有引用观点" and draft.evidence_ids == ("e",)
+        assert any("1 条无引用观点未写入" in notice.value for notice in app.success)
+    else:
+        assert not saved.drafts
+        assert any("没有为任何观点提供引用" in notice.value for notice in app.warning)
+    post.assert_called_once()
 
 
 def test_writing_dialogue_retains_evidence_and_new_chat_clears(setup_live):
@@ -177,7 +268,7 @@ def test_writing_dialogue_retains_evidence_and_new_chat_clears(setup_live):
     post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
         {"claims": [{"claim": "修改后的中文", "english": "Revised English.", "evidence_ids": ["e", "e2"]}]})
     next(t for t in app.text_area if t.label == "修改要求").set_value("结合新增证据扩写")
-    _authorize(app, "预览修改请求")
+    _authorize(app, "修改这段")
     assert not app.exception and not app.error
     changed = db.load_task(task.task_id).drafts[0]
     assert changed.draft_id == initial.draft_id and changed.version == 2
@@ -254,7 +345,7 @@ def test_manual_mode_keeps_evidence_and_unsaved_text_without_network(setup_live)
     assert not any(t.label == "修改要求" for t in app.text_area)
     manual = lambda: next(t for t in app.text_area if t.label == "段落正文")
     manual().set_value("尚未保存的观点").run()
-    next(b for b in app.button if b.label == "搜索").click().run()
+    _search(app, "本地")
     post.assert_not_called()
     app.radio(key=method).set_value("AI 写").run()
     assert app.text_area(key=f"writing:{task.task_id}:intent").value == "写一段英文方法分析"
@@ -339,7 +430,7 @@ def test_writing_search_preserves_selection_and_only_sends_checked_evidence(setu
     post.return_value.json.return_value = {"choices": [{"finish_reason": "stop", "message": {
         "content": '{"terms":["another"]}'}}]}
     app.text_input(key=f"writing:{task.task_id}:search:q").set_value("另一篇")
-    _authorize(app, "搜索")
+    _ai_search(app)
     assert "Test sentence" not in post.call_args.kwargs["json"]["messages"][0]["content"]
     assert app.button(key=f"writing:{task.task_id}:remove:e")
     post.return_value.json.return_value = original
@@ -460,38 +551,50 @@ def test_complete_english_from_pdf_with_related_background(pdf_writing):
     assert [c.status for c in updated.consents] == ["consumed"]
 
 
-def test_optional_context_changes_cancel_preview_and_denial_keeps_input(pdf_writing):
+def test_optional_context_changes_only_apply_to_next_clicked_request(pdf_writing):
     task, item, background, post = pdf_writing
     app = _writing_app()
     _prepare(app, task, (item.evidence_id,))
-    _click(app, "生成草稿")
-    assert background not in app.code[0].value
-    next(w for w in app.checkbox if w.label == "附加相关背景").check().run()
-    assert not any(b.label == "仅同意本次发送" for b in app.button)
-    _click(app, "生成草稿")
-    assert background in app.code[0].value and any(t.value == background for t in app.text)
-    _click(app, "拒绝发送")
-    app.run()
+    response = post.return_value.json.return_value
+    post.return_value.json.return_value = {"choices": [{"finish_reason": "length", "message": {}}]}
+    _authorize(app, "生成草稿")
+    assert background not in post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert "max_tokens" not in post.call_args.kwargs["json"]
+    assert any("服务端输出上限" in w.value for w in app.warning)
     assert app.text_area(key=f"writing:{task.task_id}:intent").value == "写一段英文方法分析"
-    _click(app, "生成草稿")
+    next(w for w in app.checkbox if w.label == "附加相关背景").check().run()
+    post.assert_called_once()
+    post.return_value.json.return_value = response
+    _authorize(app, "生成草稿")
+    assert background in post.call_args.kwargs["json"]["messages"][0]["content"]
     app.button(key="workspace-nav:tasks").click().run()
-    post.assert_not_called()
+    assert post.call_count == 2
     saved = db.load_task(task.task_id)
-    assert [c.status for c in saved.consents] == ["revoked", "denied", "revoked"]
-    assert not saved.drafts and all(c.purpose == "生成草稿" for c in saved.consents)
+    assert [c.status for c in saved.consents] == ["consumed", "consumed"]
+    assert saved.drafts and all(c.purpose == "生成草稿" for c in saved.consents)
     assert background not in repr(saved.consents)
 
 
-def test_search_denial_keeps_local_result(setup_live):
+def test_search_mode_switch_does_not_send_and_ai_click_sends_only_once(setup_live):
     task, _, post = setup_live
     app = _writing_app()
     app.text_input(key=f"writing:{task.task_id}:search:q").set_value("sentence")
-    _click(app, "搜索")
-    assert "Test sentence" not in app.code[0].value
-    _click(app, "拒绝发送")
+    _search(app, "本地")
     assert app.button(key=f"writing:{task.task_id}:add:e")
-    assert db.load_task(task.task_id).consents[-1].status == "denied"
+    assert not db.load_task(task.task_id).consents
+    ai_mode = next(w for w in app.segmented_control if w.label == "搜索方式")
+    ai_mode.set_value("AI").run()
     post.assert_not_called()
+    post.return_value.json.return_value = {"choices": [{"finish_reason": "stop", "message": {
+        "content": '{"terms":["sentence"]}'}}]}
+    _ai_search(app)
+    post.assert_called_once()
+    assert "Test sentence" not in post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert app.button(key=f"writing:{task.task_id}:add:e")
+    assert [c.status for c in db.load_task(task.task_id).consents] == ["consumed"]
+    app.run()
+    _search(app, "本地")
+    post.assert_called_once()
 
 
 def test_saved_draft_changed_after_preview_blocks_sending(setup_live):
@@ -645,7 +748,7 @@ def test_evidence_note_is_editable_and_searches_locally_without_model_disclosure
     assert db.load_task(task.task_id) == task
     post.return_value.json.return_value["choices"][0]["message"]["content"] = '{"terms":["unrelated"]}'
     app.text_input(key=f"writing:{task.task_id}:search:q").set_value("cedar")
-    _authorize(app, "搜索")
+    _ai_search(app)
     assert app.button(key=f"writing:{task.task_id}:add:e")
     assert not any(b.key == f"writing:{task.task_id}:add:e2" for b in app.button)
     payload = post.call_args.kwargs["json"]["messages"][0]["content"]
@@ -687,7 +790,7 @@ def test_from_uploaded_pdf_to_word_without_confirming_by_download(setup_live):
     app.text_area(key=f"writing:{task.task_id}:intent").set_value("写实验结果，不写综述").run()
     post.return_value.json.return_value["choices"][0]["message"]["content"] = '{"terms":["compiler"]}'
     app.text_input(key=f"writing:{task.task_id}:search:q").set_value("cedar")
-    _authorize(app, "搜索")
+    _ai_search(app)
     assert "私人备注" not in post.call_args.kwargs["json"]["messages"][0]["content"]
     app.button(key=f"writing:{task.task_id}:add:{ref}").click().run()
     post.return_value.json.return_value["choices"][0]["message"]["content"] = json.dumps(
@@ -788,7 +891,7 @@ def test_writing_search_finds_both_annotation_states_using_the_same_note(setup_l
     post.return_value.json.return_value["choices"][0]["message"]["content"] = '{"terms":["unrelated"]}'
     app = _writing_app()
     app.text_input(key=f"writing:{task.task_id}:search:q").set_value("pine")
-    _authorize(app, "搜索")
+    _ai_search(app)
     assert any(b.label == "查看批注" for b in app.button)
     assert not any(b.label == "加入本段引用" for b in app.button)
     assert [item.evidence_id for item in db.load_task(task.task_id).evidence] == ["e"]
@@ -799,7 +902,7 @@ def test_writing_search_finds_both_annotation_states_using_the_same_note(setup_l
     promoted, = [e for e in db.load_task(task.task_id).evidence if e.paper_id == paper.paper_id]
     app.button(key="workspace-nav:writing").click().run()
     app.text_input(key=f"writing:{task.task_id}:search:q").set_value("pine")
-    _authorize(app, "搜索")
+    _ai_search(app)
     assert app.button(key=f"writing:{task.task_id}:add:{promoted.evidence_id}")
     assert any(mark.note in t.value for t in app.text)
     assert not any(b.label == "查看批注" for b in app.button)
@@ -838,7 +941,7 @@ def test_failed_revision_keeps_original_and_prompt_without_resending(setup_live)
     next(w for w in app.selectbox if w.label == "历史草稿").set_value(original.draft_id).run()
     post.side_effect = requests.Timeout("synthetic timeout")
     next(t for t in app.text_area if t.label == "修改要求").set_value("补一句对比")
-    _authorize(app, "预览修改请求")
+    _authorize(app, "修改这段")
     assert any("没有保存" in w.value and "未自动重发" in w.value for w in app.warning)
     assert next(t.value for t in app.text_area if t.label == "修改要求") == "补一句对比"
     assert db.load_task(task.task_id).drafts == [original]
@@ -856,13 +959,13 @@ def test_revision_after_refresh_continues_saved_paragraph_and_context(setup_live
     assert original == "写一段英文方法分析" and not history
 
     next(t for t in app.text_area if t.label == "修改要求").set_value("加一个限制条件")
-    _authorize(app, "预览修改请求")
+    _authorize(app, "修改这段")
     app = _writing_app()
     next(w for w in app.selectbox if w.label == "历史草稿").set_value(first.draft_id).run()
     assert any(m.value == "加一个限制条件" for m in app.markdown)
     next(w for w in app.checkbox if w.label == "附加之前的修改要求").check().run()
     next(t for t in app.text_area if t.label == "修改要求").set_value("把最后一句缩短")
-    _authorize(app, "预览修改请求")
+    _authorize(app, "修改这段")
     sent = post.call_args.kwargs["json"]["messages"][0]["content"]
     assert all(text in sent for text in (original, "加一个限制条件", "把最后一句缩短",
                                            first.claim, first.english, "Test sentence"))
@@ -900,7 +1003,7 @@ def test_new_paragraph_from_history_accepts_first_generate_click_and_continues(s
     assert history().value == new.draft_id
     assert not any(b.label == "生成草稿" for b in app.button)
     next(t for t in app.text_area if t.label == "修改要求").set_value("补一句局限")
-    _authorize(app, "预览修改请求")
+    _authorize(app, "修改这段")
     prior, revised = db.load_task(task.task_id).drafts
     assert prior == old
     assert revised.draft_id == new.draft_id and revised.version == new.version + 1

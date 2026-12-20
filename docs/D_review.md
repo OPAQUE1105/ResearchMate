@@ -37,7 +37,7 @@ result = live.send(request)                  # 内部先 consume_for_send(reques
 - **状态与原子性**：允许的转移为 `pending → allowed / denied`、`pending / allowed → revoked`、`allowed → consumed`；`request_id` 不可复用，`decide_consent` 必须匹配预览指纹。许可和状态在 SQLite 写事务中检查并更新；PDF 提取与指纹核对放在写锁外，锁内重新读取任务并核对来源、许可状态和请求摘要。前端确认后，实际 HTTP 调用只在消费提交之后发生。
 - **消费与结果**：消费后 `outcome` 记为 `unknown`；`record_outcome` 只接受 `consumed + unknown` 并改为 `received` 或 `failed`。`live.send` 在不跟随重定向的 POST 返回 200 时记 `received`，非 200 时记 `failed`；网络超时或进程退出不会触发重放，也不会自动重试。超时可能已计费，应先检查服务商记录再重新预览产生新请求编号。
 - **界面约束**：`generation/live_ui.py` 的 `request_panel` 在开始预览时调用 `preview_request`，用户点击「仅同意本次发送」或「拒绝发送」时调用 `decide_consent`；输入、引用、模型或页面变化会撤销旧预览；「未完成的历史请求」可对遗留 `pending` / `allowed` 请求调用 `revoke_consent`。「模型设置」的「测试连接」使用独立预览，不写入任务外发授权记录。
-- **其他发送入口**：写作生成、段落修改、补生成英文、整篇大意和 AI 搜索词扩展都走同一授权路径。整篇大意来源为整篇 PDF 可提取文字，AI 搜索只发送搜索词与检索指令；拒绝后仍可手写大意或使用本地搜索。
+- **其他发送入口**：写作生成、段落修改、补生成英文、整篇大意和 AI 搜索词扩展都走同一授权路径。生成草稿、修改段落和补生成英文以明确点击各自的操作按钮为本次授权。整篇大意来源为整篇 PDF 可提取文字，发送前单独确认。切到 AI 并点击「搜索」即授权本次搜索词与检索指令，仅此一次，不显示二次确认；本地搜索不外发。
 
 ## 逐句核对、审批与失效规则
 

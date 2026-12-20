@@ -152,17 +152,32 @@ def request_panel(task, operation, scope, start, factory, purpose):
 
 
 def writing_request(task, operation, ids, intent, start, purpose, *, draft=None, include_context=False):
-    def prepare():
-        model, endpoint = live.configuration()
-        req = build_request(task, "synthesis", ids, model=model, endpoint=endpoint, intent=intent,
-                            include_context=include_context)
-        if draft:
-            if operation == "revise" and not set(draft.required_papers) <= set(req.required_papers):
-                raise ValueError("请保留跨篇比较所需的全部论文，或新建段落。")
-            req = replace(req, draft_id=draft.draft_id, draft_version=draft.version)
-        return req
-    scope = (ids, intent, include_context, draft)
-    return request_panel(task, operation, scope, start, prepare, purpose)
+    if not start:
+        return None
+    settings = load_settings()
+    model, endpoint = live.configuration(settings)
+    if not live.valid_api_key(settings.get(live.key_name(settings.get("LLM_PROVIDER", "qwen")), "")):
+        raise ValueError("请在「模型设置」中填写有效的 API Key。")
+    req = build_request(task, "synthesis", ids, model=model, endpoint=endpoint, max_tokens=None,
+                        intent=intent, include_context=include_context)
+    if draft:
+        if operation == "revise" and not set(draft.required_papers) <= set(req.required_papers):
+            raise ValueError("请保留跨篇比较所需的全部论文，或新建段落。")
+        req = replace(req, draft_id=draft.draft_id, draft_version=draft.version)
+    req = replace(req, purpose=purpose)
+    # An explicit click authorizes only this request, whose exact body and
+    # sources are still checked and atomically consumed by the model client.
+    discard_preview()
+    consent.preview_request(req)
+    try:
+        consent.decide_consent(req, allow=True)
+    except PermissionError:
+        try:
+            consent.revoke_consent(req.task_id, req.request_id)
+        except PermissionError:
+            pass
+        raise
+    return req
 
 
 def record(request, result):

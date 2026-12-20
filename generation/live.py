@@ -1,4 +1,5 @@
 """官方服务地址，按本地配置选择百炼或同济 AGI。"""
+import logging
 import re
 from time import perf_counter
 
@@ -95,8 +96,9 @@ def test_connection(settings):
 
 def payload(request, *, service=None):
     body = {"model": request.model, "messages": [{"role": "user", "content": request.prompt}],
-            "max_tokens": request.max_tokens, "response_format": {"type": "json_object"},
-            "enable_thinking": False, "stream": False}
+            "response_format": {"type": "json_object"}, "enable_thinking": False, "stream": False}
+    if request.max_tokens is not None:
+        body["max_tokens"] = request.max_tokens
     host = urlsplit(request.endpoint).hostname or ""
     if not (host == "dashscope.aliyuncs.com" or host.endswith(".cn-beijing.maas.aliyuncs.com")) or (service or provider()) == "custom":
         body.pop("enable_thinking")
@@ -112,6 +114,14 @@ def estimate(model, inputs, outputs):
     if not 0 < inputs <= 128000:
         return None
     return round((inputs * 0.8 + outputs * 2) / 1_000_000, 9)
+
+
+def _response_error(request, code, detail):
+    # Record only our fixed category, not the provider's raw response, prompt or key.
+    logging.getLogger(__name__).warning(
+        "Model response rejected: kind=%s code=%s", request.kind, code)
+    suffix = "已保留原草稿。" if request.kind in ("summary", "synthesis") else ""
+    return RuntimeError(detail + suffix)
 
 
 def send(request):
@@ -142,12 +152,34 @@ def send(request):
     try:
         data = response.json()
         choice = data["choices"][0]
-        content = choice["message"]["content"]
-        if choice.get("finish_reason") != "stop" or not isinstance(content, str):
+        if not isinstance(choice, dict):
             raise ValueError
-        usage = data.get("usage") or {}
-        inputs, outputs = usage.get("prompt_tokens"), usage.get("completion_tokens")
-        return GenerationResult(request.request_id, content, elapsed, inputs, outputs,
-                                estimate(request.model, inputs, outputs) if service == "qwen" else None)
-    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
-        raise RuntimeError("模型响应不完整，已保留原草稿。") from None
+    except (KeyError, TypeError, ValueError, IndexError):
+        raise _response_error(request, "invalid_response",
+                              "模型返回格式不兼容，无法读取生成结果。") from None
+
+    reason = choice.get("finish_reason")
+    if reason == "length":
+        limit = f"{request.max_tokens} token" if request.max_tokens is not None else "服务端"
+        raise _response_error(request, "length", f"模型达到 {limit}输出上限，结果被截断。")
+    if reason == "content_filter":
+        raise _response_error(request, "filtered", "模型服务拦截了本次输出。")
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        raise _response_error(request, "invalid_message", "模型响应缺少有效的消息字段。")
+    content = message.get("content")
+    if content is None or isinstance(content, str) and not content.strip():
+        reasoning = message.get("reasoning_content")
+        if isinstance(reasoning, str) and reasoning.strip():
+            raise _response_error(request, "reasoning_only", "模型只返回了推理过程，没给出可用正文。")
+        raise _response_error(request, "empty_content", "模型没有返回正文。")
+    if not isinstance(content, str):
+        raise _response_error(request, "invalid_content", "模型返回的正文不是可读取的文本。")
+    if reason != "stop":
+        raise _response_error(request, "unexpected_finish", "模型没有按预期结束，未使用这次输出。")
+
+    usage = data.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    inputs, outputs = usage.get("prompt_tokens"), usage.get("completion_tokens")
+    return GenerationResult(request.request_id, content, elapsed, inputs, outputs,
+                            estimate(request.model, inputs, outputs) if service == "qwen" else None)

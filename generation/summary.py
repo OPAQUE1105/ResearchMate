@@ -2,10 +2,10 @@ import json
 from uuid import uuid4
 
 from core.models import Draft, GenerationRequest, GenerationResult, Task
-from generation.prompts import request_prompt
+from generation.prompts import citation_aliases, request_prompt
 
 
-def parse_claims(task, request, result, kind):
+def parse_claims(task, request, result, kind, *, omitted=None):
     if (request.kind != kind or request.task_id != task.task_id or task.mode != request.mode
             or not request.request_id or result.request_id != request.request_id
             or request.prompt != request_prompt(task, request)):
@@ -17,16 +17,29 @@ def parse_claims(task, request, result, kind):
     drafts = []
     sources = {e.evidence_id: e.paper_id for e in task.evidence}
     cited = set()
-    for row in rows:
+    aliases = citation_aliases(request.evidence_ids) if request.writing_intent and request.mode == "live" else {}
+    allowed = set(request.evidence_ids)
+    for index, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             raise ValueError("观点格式错误。")
         claim, ids = row.get("claim"), row.get("evidence_ids")
         if not isinstance(claim, str) or not claim.strip():
             raise ValueError("观点不能为空。")
-        if (not isinstance(ids, list) or not ids
-                or any(not isinstance(i, str) or i not in request.evidence_ids for i in ids)
-                or len(ids) != len(set(ids))):
-            raise ValueError("存在未知、未选择、重复或缺失的引用。")
+        if ids is None or ids == []:
+            if omitted is not None:
+                omitted.append(index)
+                continue
+            raise ValueError("模型没有为其中一条观点提供引用，草稿未保存。")
+        if not isinstance(ids, list):
+            raise ValueError("模型返回的引用编号格式不正确，草稿未保存。")
+        if any(not isinstance(ref, str) for ref in ids):
+            raise ValueError("模型返回的引用编号格式不正确，草稿未保存。")
+        # Only resolve this request's advertised aliases or exact selected IDs.
+        ids = [aliases.get(ref.strip(), ref.strip()) if aliases else ref for ref in ids]
+        if any(ref not in allowed for ref in ids):
+            raise ValueError("模型引用了不在本段所选证据中的编号，草稿未保存。")
+        if len(ids) != len(set(ids)):
+            raise ValueError("模型为同一条观点重复引用了同一证据，草稿未保存。")
         cited.update(sources[i] for i in ids)
         english = row.get("english", "")
         if request.writing_intent and request.mode == "live" and (
@@ -34,6 +47,8 @@ def parse_claims(task, request, result, kind):
             raise ValueError("模型未返回完整的中英文段落，请重新生成。")
         drafts.append(Draft(uuid4().hex, 1, claim.strip(), tuple(ids), kind=kind,
                             origin=request.mode, english=english.strip() if isinstance(english, str) else ""))
+    if not drafts:
+        raise ValueError("模型没有为任何观点提供引用，草稿未保存。")
     if kind == "synthesis" and len(cited) < 2 and not request.writing_intent:
         raise ValueError("综述实际引用不足两篇论文。")
     missing = set(request.required_papers) - cited

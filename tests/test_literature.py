@@ -379,6 +379,12 @@ def test_reading_ai_overview_and_search(source_task, local_store, monkeypatch):
         next(b for b in app.button if b.label == label).click().run()
         assert not app.exception and not app.error
 
+    def search(mode):
+        method = next(w for w in app.segmented_control if w.label == "搜索方式")
+        if method.value != mode:
+            method.set_value(mode).run()
+        click("搜索")
+
     click("整理文献")
     click("打开")
     app.main.radio[0].set_value("整篇大意").run()
@@ -393,13 +399,13 @@ def test_reading_ai_overview_and_search(source_task, local_store, monkeypatch):
     click("保存大意")
     saved = database.load_task(task.task_id)
     assert saved.overviews[0].assisted and not saved.evidence
-    app.main.radio[0].set_value("AI 找原句").run()
+    app.main.radio[0].set_value("找原句").run()
     next(f for f in app.text_input if f.label == "想找什么原文？").set_value("球落在哪里")
     response.json.return_value = {"choices": [{"finish_reason": "stop", "message": {
         "content": '{"terms":["ball","小球"]}'}}]}
     assert post.call_count == 1
-    click("搜索")
-    click("仅同意本次发送")
+    search("AI")
+    assert not any(b.label == "仅同意本次发送" for b in app.button)
     assert post.call_count == 2
     assert "ground" not in post.call_args.kwargs["json"]["messages"][0]["content"]
     click("保存并定位原文")
@@ -409,8 +415,8 @@ def test_reading_ai_overview_and_search(source_task, local_store, monkeypatch):
     app.segmented_control[0].set_value("全部摘录").run()
     assert not app.number_input
     app.main.text_input[0].set_value("掉落的物体")
-    click("搜索")
-    click("仅同意本次发送")
+    search("AI")
+    assert not any(b.label == "仅同意本次发送" for b in app.button)
     assert {"编辑大意", "查看原文"} <= {b.label for b in app.button}
     click("编辑大意")
     assert app.text_area[0].value == "全文介绍了小球下落。"
@@ -421,13 +427,13 @@ def test_reading_ai_overview_and_search(source_task, local_store, monkeypatch):
     assert not app.number_input
     post.side_effect = requests.ConnectionError("offline")
     app.main.text_input[0].set_value("ball")
-    click("搜索")
-    click("仅同意本次发送")
+    search("AI")
+    assert not any(b.label == "仅同意本次发送" for b in app.button)
     assert any(b.label == "查看原文" for b in app.button)
     assert any("AI 暂不可用" in c.value for c in app.caption)
     assert post.call_count == 4
     app.main.text_input[0].set_value("")
-    click("搜索")
+    search("本地")
     assert {"编辑大意", "查看原文"} <= {b.label for b in app.button}
     assert post.call_count == 4
 

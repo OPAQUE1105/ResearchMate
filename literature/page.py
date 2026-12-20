@@ -294,12 +294,12 @@ def _reader(task: Task, key: str, preview: bool, clicked=None, action=None) -> t
     if focused:
         _annotation_panel(task, key, marks, focused)
 
-    tool = st.radio("阅读工具", ["原句摘录", "整篇大意", "AI 找原句"], horizontal=True,
+    tool = st.radio("阅读工具", ["原句摘录", "整篇大意", "找原句"], horizontal=True,
                     key=f"{key}:tool")
     if tool == "整篇大意":
         reading_ui.overview(task, paper)
         return paper, page
-    if tool == "AI 找原句":
+    if tool == "找原句":
         reading_ui.find_sentences(task, paper)
         return paper, page
     _excerpt_form(task, paper, page, original, key, preview)

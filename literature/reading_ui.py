@@ -4,8 +4,9 @@ from uuid import uuid4
 import streamlit as st
 
 from core import database
+from core.config import load_settings
 from core.models import Overview
-from generation import live, live_ui
+from generation import consent, live, live_ui
 from literature import reading
 from literature.evidence import create_evidence
 
@@ -15,34 +16,64 @@ def _assistant(task, kind, value, key, start, label):
         task, key, value, start, lambda: reading.request_for(task, kind, value), label)
     if request is None:
         return None
+    return _run_reading_request(request)
+
+
+def _run_reading_request(request):
     with st.spinner("等待模型返回…"):
         result = live.send(request)
     try:
         live_ui.record(request, result)
     except OSError:
         pass
-    return reading.parse_result(kind, result.text)
+    return reading.parse_result(request.kind, result.text)
 
 
-def search_box(task, key, *, placeholder, label="搜索", initial="", assist=True):
+def _search_with_ai(task, query):
+    # Explicitly submitting in AI mode is a one-time authorization for this
+    # query only. The model client still validates and consumes the exact request.
+    settings = load_settings()
+    if not live.valid_api_key(settings.get(live.key_name(settings.get("LLM_PROVIDER", "qwen")), "")):
+        raise ValueError("请在「模型设置」中填写有效的 API Key。")
+    request = replace(reading.request_for(task, "search", query), purpose="扩展搜索词")
+    consent.preview_request(request)
+    try:
+        consent.decide_consent(request, allow=True)
+        return _run_reading_request(request)
+    except (PermissionError, ValueError, RuntimeError, OSError):
+        try:
+            consent.revoke_consent(request.task_id, request.request_id)
+        except PermissionError:
+            pass  # Already consumed or invalidated; it cannot be sent again.
+        raise
+
+
+def search_box(task, key, *, placeholder, label="搜索词", initial="", assist=True):
     assisted = assist and task.mode == "live"
     saved = st.session_state.get(key, ("", [], ""))
-    field, action = st.columns([3, 1.2], vertical_alignment="bottom")
-    query = field.text_input(label, value=saved[0] or initial, placeholder=placeholder,
-                             max_chars=500, key=key + ":q").strip()
-    submitted = action.button("搜索", icon=":material/search:", key=key + ":go",
-                              type="primary", width="stretch")
-    if submitted:
+    columns = st.columns([3, 1.8, 1.25] if assisted else [3, 1.25],
+                         vertical_alignment="bottom")
+    query = columns[0].text_input(label, value=saved[0] or initial, placeholder=placeholder,
+                                  max_chars=500, key=key + ":q").strip()
+    mode = columns[1].segmented_control(
+        "搜索方式", ("本地", "AI"), default="本地", selection_mode="single",
+        key=key + ":mode", width="stretch") if assisted else "本地"
+    submitted = columns[-1].button("搜索", key=key + ":go", type="primary", width="stretch")
+    use_ai = assisted and mode == "AI"
+    if submitted and (not use_ai or query):
         saved = st.session_state[key] = (query, reading.local_terms(query), "")
     if assisted:
-        st.caption("先在本机搜索。只有同意后才会把搜索词发送给模型以扩展检索。")
-        try:
-            terms = _assistant(task, "search", query, key, submitted and bool(query), "扩展搜索词")
-            if terms:
+        st.caption("AI 仅发送搜索词和检索指令；论文正文和备注留在本机。" if use_ai else "本地搜索不外发。")
+    if use_ai and submitted:
+        if not query:
+            st.info("先输入搜索词。")
+        else:
+            try:
+                terms = _search_with_ai(task, query)
                 saved = st.session_state[key] = (query, list(dict.fromkeys(saved[1] + terms)), "")
-        except (PermissionError, ValueError, RuntimeError, OSError) as exc:
-            notice = f"AI 暂不可用，已显示本地关键词匹配结果。{exc}"
-            saved = st.session_state[key] = (query, reading.local_terms(query), notice)
+            except (PermissionError, ValueError, RuntimeError, OSError) as exc:
+                notice = f"AI 暂不可用，已显示本地关键词匹配结果。{exc}"
+                saved = st.session_state[key] = (query, reading.local_terms(query), notice)
     if saved[2]:
         st.caption(saved[2])
     return saved[0], saved[1]
