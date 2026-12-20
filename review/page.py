@@ -13,7 +13,7 @@ from core import database as db
 from core.navigation import navigate
 from literature.evidence import resolve_evidence
 from literature.pdf_parser import open_paper_pdf
-from review import approval
+from review import approval, trace
 from review.exporter import export_bib, export_docx, export_draft_bib, export_draft_docx
 
 _STATUS = {"pending": "待确认", "approved": "已确认", "rejected": "不采用"}
@@ -87,7 +87,9 @@ def draft_download(st, task, draft, *, disabled=False, key):
             bib = export_draft_bib(task.task_id, draft.draft_id, draft.version)
         except (ValueError, KeyError, OSError, RuntimeError, PermissionError) as error:
             st.warning(f"暂时无法下载：{error}")
-    st.download_button("下载本段 Word", data, f"ResearchMate-{draft.draft_id[:8]}-v{draft.version}.docx",
+    prefix = "单段" if draft.status == "approved" else "未审核草稿"
+    st.caption(f"{prefix} · 仅包含本段已保存的版本及其证据，整篇导出须另行确认。")
+    st.download_button("下载本段 Word", data, f"ResearchMate-{prefix}-{draft.draft_id[:8]}-v{draft.version}.docx",
                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                        width="stretch", disabled=not data, on_click="ignore",
                        key=key + ":download",
@@ -122,16 +124,25 @@ def _export_panel(st, task) -> None:
         return
     pending = sum(draft.status != "approved" for draft in included)
     with st.expander(f"查看本次正文 · {len(included)} 条正文段落", expanded=True):
-        for number, draft in enumerate(included, 1):
-            st.caption(f"观点 {number} · {_STATUS[draft.status]} · 版本 {draft.version}")
-            st.write(draft.claim)
+        if pending:
+            for number, draft in enumerate(included, 1):
+                st.caption(f"P{number:02d} · {_STATUS[draft.status]} · 版本 {draft.version}")
+                st.text(draft.claim)
+                if draft.english:
+                    st.text(draft.english)
+        else:
+            try:
+                trace.preview(st, trace.build(task, included))
+            except (ValueError, KeyError, OSError) as error:
+                st.warning(f"证据已变更，请返回写作页核对。{error}")
+                return
     if pending:
         st.info(f"还有 {pending} 段没有确认。可以回到该段落核对证据、确认后再导出整篇。")
         first = next(d for d in included if d.status != "approved")
         st.button("回到待确认段落", type="primary", on_click=_continue_current, args=(task, first.draft_id))
         return
     if not approval.can_export(task):
-        if st.button("确认本次正文", type="primary"):
+        if st.button("确认本次正文", type="primary", key=f"export:{task.task_id}:{task.revision}"):
             db.save_task(approval.approve_export(task))
             st.rerun()
         return

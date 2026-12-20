@@ -386,6 +386,8 @@ def test_reading_ai_overview_and_search(source_task, local_store, monkeypatch):
     response.json.return_value = {"choices": [{"finish_reason": "stop", "message": {
         "content": '{"overview":"全文介绍了小球下落。"}'}}]}
     click("生成整篇大意")
+    post.assert_not_called()
+    click("仅同意本次发送")
     assert "[PDF 3] A ball" in post.call_args.kwargs["json"]["messages"][0]["content"]
     click("采用到编辑框")
     click("保存大意")
@@ -397,6 +399,7 @@ def test_reading_ai_overview_and_search(source_task, local_store, monkeypatch):
         "content": '{"terms":["ball","小球"]}'}}]}
     assert post.call_count == 1
     click("搜索")
+    click("仅同意本次发送")
     assert post.call_count == 2
     assert "ground" not in post.call_args.kwargs["json"]["messages"][0]["content"]
     click("保存并定位原文")
@@ -407,6 +410,7 @@ def test_reading_ai_overview_and_search(source_task, local_store, monkeypatch):
     assert not app.number_input
     app.main.text_input[0].set_value("掉落的物体")
     click("搜索")
+    click("仅同意本次发送")
     assert {"编辑大意", "查看原文"} <= {b.label for b in app.button}
     click("编辑大意")
     assert app.text_area[0].value == "全文介绍了小球下落。"
@@ -418,6 +422,7 @@ def test_reading_ai_overview_and_search(source_task, local_store, monkeypatch):
     post.side_effect = requests.ConnectionError("offline")
     app.main.text_input[0].set_value("ball")
     click("搜索")
+    click("仅同意本次发送")
     assert any(b.label == "查看原文" for b in app.button)
     assert any("AI 暂不可用" in c.value for c in app.caption)
     assert post.call_count == 4

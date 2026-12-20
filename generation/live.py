@@ -16,8 +16,9 @@ def provider():
     return load_settings().get("LLM_PROVIDER", "qwen")
 
 
-def key_name():
-    return {"tongji": "TONGJI_API_KEY", "qwen": "QWEN_API_KEY", "custom": "CUSTOM_API_KEY"}.get(provider(), "QWEN_API_KEY")
+def key_name(service=None):
+    return {"tongji": "TONGJI_API_KEY", "qwen": "QWEN_API_KEY", "custom": "CUSTOM_API_KEY"}.get(
+        service or provider(), "QWEN_API_KEY")
 
 
 def provider_label():
@@ -65,6 +66,11 @@ def valid_api_key(key):
     return bool(key and key.isascii() and not any(c.isspace() for c in key))
 
 
+def connection_body(model):
+    return {"model": model, "messages": [{"role": "user", "content": "Reply OK."}],
+            "max_tokens": 32, "stream": False}
+
+
 def test_connection(settings):
     model, endpoint = configuration(settings)
     key = settings.get({"tongji": "TONGJI_API_KEY", "qwen": "QWEN_API_KEY",
@@ -73,8 +79,7 @@ def test_connection(settings):
         raise ValueError("请输入有效的 API Key。")
     try:
         response = requests.post(endpoint, headers={"Authorization": "Bearer " + key},
-                                 json={"model": model, "messages": [{"role": "user", "content": "Reply OK."}],
-                                       "max_tokens": 32, "stream": False},
+                                 json=connection_body(model),
                                  timeout=(8, 20), allow_redirects=False)
     except requests.RequestException:
         raise RuntimeError("连接超时或失败，请检查 API 地址和网络。") from None
@@ -88,12 +93,12 @@ def test_connection(settings):
         raise RuntimeError("服务响应与 Chat Completions 接口不兼容。") from None
 
 
-def payload(request):
+def payload(request, *, service=None):
     body = {"model": request.model, "messages": [{"role": "user", "content": request.prompt}],
             "max_tokens": request.max_tokens, "response_format": {"type": "json_object"},
             "enable_thinking": False, "stream": False}
     host = urlsplit(request.endpoint).hostname or ""
-    if not (host == "dashscope.aliyuncs.com" or host.endswith(".cn-beijing.maas.aliyuncs.com")) or provider() == "custom":
+    if not (host == "dashscope.aliyuncs.com" or host.endswith(".cn-beijing.maas.aliyuncs.com")) or (service or provider()) == "custom":
         body.pop("enable_thinking")
         body.pop("response_format")
         # 依赖现有 JSON 指令与后端解析校验。
@@ -112,13 +117,15 @@ def estimate(model, inputs, outputs):
 def send(request):
     from generation import consent
 
-    if request.mode != "live" or (request.model, request.endpoint) != configuration():
+    settings = load_settings()
+    service = settings.get("LLM_PROVIDER", "qwen")
+    if request.mode != "live" or (request.model, request.endpoint) != configuration(settings):
         raise PermissionError("模型或地址与当前配置不符，请重新预览。")
-    key = load_settings().get(key_name(), "")
+    key = settings.get(key_name(service), "")
     if not valid_api_key(key):
         raise ValueError("请在「模型设置」中填写有效的 API Key。")
-    body = payload(request)
-    consent.consume_consent(request)
+    body = payload(request, service=service)
+    consent.consume_for_send(request, body)
     start = perf_counter()
     try:
         response = requests.post(request.endpoint, headers={"Authorization": "Bearer " + key},
@@ -126,6 +133,7 @@ def send(request):
     except requests.RequestException:
         raise RuntimeError("连接失败或超时，未知是否已计费。未自动重试，请先检查服务调用记录。") from None
     elapsed = round((perf_counter() - start) * 1000)
+    consent.record_outcome(request, "received" if response.status_code == 200 else "failed")
     if response.status_code != 200:
         reason = {401: "请核对密钥和地域", 403: "请检查模型权限及额度",
                   429: "请求受限，请检查配额", 400: "请检查模型名和参数"}.get(
@@ -140,6 +148,6 @@ def send(request):
         usage = data.get("usage") or {}
         inputs, outputs = usage.get("prompt_tokens"), usage.get("completion_tokens")
         return GenerationResult(request.request_id, content, elapsed, inputs, outputs,
-                                estimate(request.model, inputs, outputs) if provider() == "qwen" else None)
+                                estimate(request.model, inputs, outputs) if service == "qwen" else None)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError):
         raise RuntimeError("模型响应不完整，已保留原草稿。") from None

@@ -6,62 +6,43 @@ import streamlit as st
 from core import database
 from core.models import Overview
 from generation import live, live_ui
-from review import consent
 from literature import reading
 from literature.evidence import create_evidence
 
 
-def _assistant(task, kind, value, key, label):
-    if task.mode != "live":
-        return
-    if not st.button(label, key=key + ":generate", disabled=not value.strip()):
-        return
+def _assistant(task, kind, value, key, start, label):
+    request = live_ui.request_panel(
+        task, key, value, start, lambda: reading.request_for(task, kind, value), label)
+    if request is None:
+        return None
+    with st.spinner("等待模型返回…"):
+        result = live.send(request)
     try:
-        req = reading.request_for(task, kind, value)
-        consent.preview_request(req)
-        consent.decide_consent(req, allow=True)
-        with st.spinner("等待模型返回…"):
-            result = live.send(req)
-        try:
-            live_ui.record(req, result)
-        except OSError:
-            pass  # 记录失败不影响显示结果。
-        return reading.parse_result(kind, result.text)
-    except (PermissionError, ValueError, RuntimeError, OSError) as exc:
-        st.error(str(exc))
+        live_ui.record(request, result)
+    except OSError:
+        pass
+    return reading.parse_result(kind, result.text)
 
 
 def search_box(task, key, *, placeholder, label="搜索", initial="", assist=True):
-    """One explicit search action, with local results even when AI is unavailable."""
     assisted = assist and task.mode == "live"
     saved = st.session_state.get(key, ("", [], ""))
-    with st.form(key + ":form", border=False):
-        field, action = st.columns([3, 1.2], vertical_alignment="bottom")
-        query = field.text_input(label, value=saved[0] or initial, placeholder=placeholder,
-                                 max_chars=500, key=key + ":q").strip()
-        submitted = action.form_submit_button("搜索", icon=":material/search:",
-                                              type="primary", width="stretch")
-        if assisted:
-            st.caption("AI 辅助搜索 · 仅发送搜索词给 AI，论文、摘录和备注在本机检索。")
-
+    field, action = st.columns([3, 1.2], vertical_alignment="bottom")
+    query = field.text_input(label, value=saved[0] or initial, placeholder=placeholder,
+                             max_chars=500, key=key + ":q").strip()
+    submitted = action.button("搜索", icon=":material/search:", key=key + ":go",
+                              type="primary", width="stretch")
     if submitted:
-        terms = reading.local_terms(query)
-        notice = ""
-        if query and assisted:
-            try:
-                req = reading.request_for(task, "search", query)
-                consent.preview_request(req)
-                consent.decide_consent(req, allow=True)
-                with st.spinner("正在搜索…"):
-                    result = live.send(req)
-                try:
-                    live_ui.record(req, result)
-                except OSError:
-                    pass  # 记录失败不影响显示结果。
-                terms = list(dict.fromkeys(terms + reading.parse_result("search", result.text)))
-            except (PermissionError, ValueError, RuntimeError, OSError):
-                notice = "AI 暂不可用，已显示本地关键词匹配结果。"
-        saved = st.session_state[key] = (query, terms, notice)
+        saved = st.session_state[key] = (query, reading.local_terms(query), "")
+    if assisted:
+        st.caption("先在本机搜索。只有同意后才会把搜索词发送给模型以扩展检索。")
+        try:
+            terms = _assistant(task, "search", query, key, submitted and bool(query), "扩展搜索词")
+            if terms:
+                saved = st.session_state[key] = (query, list(dict.fromkeys(saved[1] + terms)), "")
+        except (PermissionError, ValueError, RuntimeError, OSError) as exc:
+            notice = f"AI 暂不可用，已显示本地关键词匹配结果。{exc}"
+            saved = st.session_state[key] = (query, reading.local_terms(query), notice)
     if saved[2]:
         st.caption(saved[2])
     return saved[0], saved[1]
@@ -73,10 +54,14 @@ def overview(task, paper):
                 and n.paper_version == paper.version), None)
     st.caption("概括研究问题、方法、结论与局限。大意单独保存，不作为原文引证。")
     if task.mode == "live":
-        st.caption("点击生成将向模型发送该 PDF 各页可提取的文字。")
-        generated = _assistant(task, "overview", paper.paper_id, key, "生成整篇大意")
-        if generated:
-            st.session_state[key + ":proposal"] = generated
+        st.caption("确认后会发送该 PDF 各页可提取的文字，请先检查完整内容。")
+        start = st.button("生成整篇大意", key=key + ":generate")
+        try:
+            generated = _assistant(task, "overview", paper.paper_id, key, start, "生成整篇大意")
+            if generated:
+                st.session_state[key + ":proposal"] = generated
+        except (PermissionError, ValueError, RuntimeError, OSError) as exc:
+            st.warning(str(exc))
     if proposal := st.session_state.get(key + ":proposal"):
         st.text(proposal)
         if st.button("采用到编辑框", key=key + ":apply"):

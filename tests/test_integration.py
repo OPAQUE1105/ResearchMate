@@ -9,6 +9,7 @@ from docx import Document
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from conftest import mark_supported, select_supported
 from core import database as db, rehearsal, task_manager as tm
 from core.config import DEMO_FILE, ROOT
 from core import page as core
@@ -51,6 +52,7 @@ def test_task_navigation_and_offline_review(local_store):
     app.button(key="workspace-nav:writing").click().run()
     _click(app, "保存为待审核观点")
     app.button(key="workspace-nav:review").click().run()
+    select_supported(app)
     _click(app, "批准此条")
     _click(app, "批准本次导出")
     assert app.get("download_button")
@@ -80,7 +82,7 @@ def test_single_pdf_edit_invalidates_and_reapproval_restores_export(local_store)
     draft = task.drafts[-1]
     with pytest.raises(PermissionError):
         rehearsal.export_word(task.task_id)
-    task = rehearsal.review_claim(task, draft.draft_id, draft.claim, approve=True)
+    task = rehearsal.review_claim(mark_supported(task, draft.draft_id), draft.draft_id, draft.claim, approve=True)
     task = rehearsal.approve_export(task)
     result = Document(BytesIO(rehearsal.export_word(task.task_id)))
     text = "\n".join(p.text for p in result.paragraphs)
@@ -90,7 +92,7 @@ def test_single_pdf_edit_invalidates_and_reapproval_restores_export(local_store)
     assert task.drafts[-1].version == 2 and not task.approvals
     with pytest.raises(PermissionError):
         rehearsal.export_word(task.task_id)
-    task = rehearsal.review_claim(task, draft.draft_id, edited, approve=True)
+    task = rehearsal.review_claim(mark_supported(task, draft.draft_id), draft.draft_id, edited, approve=True)
     rehearsal.approve_export(task)
     assert edited in Document(BytesIO(rehearsal.export_word(task.task_id))).paragraphs[2].text
 
@@ -146,7 +148,7 @@ def test_three_paper_rehearsal_after_restart(tmp_path, monkeypatch):
     refs = tuple(e.evidence_id for e in task.evidence)
     claim = rehearsal.suggested_claim(task, refs)
     task = rehearsal.add_claim(task, claim, refs)
-    task = rehearsal.review_claim(task, task.drafts[0].draft_id, claim, approve=True)
+    task = rehearsal.review_claim(mark_supported(task, task.drafts[0].draft_id), task.drafts[0].draft_id, claim, approve=True)
     task = rehearsal.approve_export(task)
     sample_copy = rehearsal.create_complete_sample()
     assert not set(refs).intersection(e.evidence_id for e in sample_copy.evidence)
@@ -162,7 +164,8 @@ t = tm.open_task(sys.argv[2])
 assert t.revision == 5 and len(t.approvals) == 2
 assert [resolve_evidence(t, i)[1].page for i in t.drafts[0].evidence_ids] == [2, 13, 1]
 doc = Document(BytesIO(rehearsal.export_word(t.task_id)))
-assert len(doc.paragraphs) == 7 and t.drafts[0].claim in doc.paragraphs[2].text
+assert t.drafts[0].claim in doc.paragraphs[2].text
+assert all(e.text in [p.text for p in doc.paragraphs] for e in t.evidence)
 """
     subprocess.run([sys.executable, "-c", reader, str(path), task.task_id], cwd=ROOT, check=True, timeout=45)
 
@@ -193,10 +196,11 @@ def test_uploaded_pdf_to_word_across_browser_sessions(local_store):
     reopened.button(key="workspace-nav:review").click().run()
     assert not reopened.get("download_button")
     assert reopened.text_area[0].value == "第二页包含一条测试句。"
+    select_supported(reopened)
     _click(reopened, "批准此条")
     _click(reopened, "批准本次导出")
     assert reopened.get("download_button")
     doc = Document(BytesIO(rehearsal.export_word(task_id)))
     assert "第二页包含一条测试句。" in doc.paragraphs[2].text
     assert "第 2 页" in doc.paragraphs[2].text
-    assert "sample" in doc.paragraphs[-1].text
+    assert any("sample" in p.text for p in doc.paragraphs)

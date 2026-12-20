@@ -5,6 +5,7 @@ from dataclasses import replace
 from docx import Document
 import pytest
 
+from conftest import mark_supported, select_supported
 from core import database as db
 from core.models import Evidence, Paper
 from core.task_manager import create_task
@@ -28,7 +29,7 @@ def test_approval_export_edit_reapprove(local_store, tmp_path):
     destination = tmp_path / "review.docx"
     with pytest.raises(PermissionError):
         export_docx(task.task_id, destination)
-    task = db.save_task(approval.review_draft(task, draft.draft_id, approve=True))
+    task = db.save_task(approval.review_draft(mark_supported(task, draft.draft_id), draft.draft_id, approve=True))
     task = db.save_task(approval.approve_export(task))
     assert approval.can_export(task)
     export_docx(task.task_id, destination)
@@ -37,7 +38,7 @@ def test_approval_export_edit_reapprove(local_store, tmp_path):
     assert task.drafts[0].version == 2
     with pytest.raises(PermissionError):
         export_docx(task.task_id, destination)
-    task = db.save_task(approval.review_draft(task, draft.draft_id, approve=True))
+    task = db.save_task(approval.review_draft(mark_supported(task, draft.draft_id), draft.draft_id, approve=True))
     task = db.save_task(approval.approve_export(task))
     export_docx(task.task_id, destination)
     assert "修订观点" in " ".join(p.text for p in Document(destination).paragraphs)
@@ -47,7 +48,7 @@ def test_stale_source(local_store):
     task = sample()
     draft = approval.create_manual_draft(task, "观点", ("e",))
     task = db.save_task(replace(task, drafts=[draft]))
-    task = db.save_task(approval.review_draft(task, draft.draft_id, approve=True))
+    task = db.save_task(approval.review_draft(mark_supported(task, draft.draft_id), draft.draft_id, approve=True))
     task = db.save_task(approval.approve_export(task))
     task = db.save_task(replace(task, papers=[replace(task.papers[0], version=2)]))
     assert not approval.can_export(task)
@@ -61,6 +62,8 @@ def test_atomic_consent(local_store):
     consent.decide_consent(request, allow=True)
     with pytest.raises(PermissionError):
         consent.consume_consent(replace(request, model="qwen-max"))
+    with pytest.raises(PermissionError, match="预览不符"):
+        consent.consume_for_send(request, {"messages": [{"content": "altered"}]})
 
     def attempt(_):
         try:
@@ -97,8 +100,19 @@ def test_review_page(local_store):
     button = next(b for b in app.get("download_button") if b.label == "下载本段 Word")
     assert not button.proto.disabled
     assert db.load_task(task.task_id).drafts[0].status == "pending"
+    assert next(b for b in app.button if b.label == "确认这段").disabled
+    next(w for w in app.radio if w.label == "原文支持程度").set_value("partial").run()
+    next(b for b in app.button if b.label == "保存核对进度").click().run()
+    assert db.load_task(task.task_id).drafts[0].checks[0].support == "partial"
+    assert next(b for b in app.button if b.label == "确认这段").disabled
+    select_supported(app)
     next(b for b in app.button if b.label == "确认这段").click().run()
     assert db.load_task(task.task_id).drafts[0].status == "approved"
+    next(b for b in app.button if b.label == "重新核对").click().run()
+    assert next(w for w in app.radio if w.label == "原文支持程度").value == "pending"
+    assert next(b for b in app.button if b.label == "确认这段").disabled
+    select_supported(app)
+    next(b for b in app.button if b.label == "确认这段").click().run()
     app.get("segmented_control")[0].set_value("export").run()
     next(b for b in app.button if b.label == "确认本次正文").click().run()
     assert not app.exception and not app.error
@@ -200,11 +214,13 @@ def test_task_library_read_review_export(local_store):
     assert app.segmented_control[0].value == "write"
     click("返回证据列表")
     assert next(t for t in app.text_area if t.label == "中文").value == "Beta"
+    select_supported(app)
     click("确认这段")
     app.segmented_control[0].set_value("export").run()
     assert not app.get("download_button")
     click("回到待确认段落")
     assert next(t for t in app.text_area if t.label == "中文").value == "Alpha"
+    select_supported(app)
     click("确认这段")
     app.segmented_control[0].set_value("export").run()
     click("确认本次正文")
@@ -224,6 +240,8 @@ def test_single_draft_word_keeps_bilingual_text_and_complete_bibtex(local_store)
     document = Document(BytesIO(export_draft_docx(task.task_id, draft.draft_id, draft.version)))
     content = "\n".join(p.text for p in document.paragraphs)
     assert "已保存的中文段落" in content and "The saved English paragraph." in content
+    assert "未审核草稿" in content and "P01.01 → E01 · 未核对" in content
+    assert "摘要（无物理页码）" in content and "Source sentence" in content
     assert "参考文献" in content and "BibTeX" in content and "另一段绝不能导出" not in content
     assert "BibTeX 键：" not in content
     assert export_draft_bib(task.task_id, draft.draft_id, draft.version).decode().strip() in content
@@ -260,7 +278,7 @@ def test_full_bib_matches_word_keys_and_respects_export_scope(local_store):
         export_bib(task.task_id)
     with pytest.raises(PermissionError):
         export_draft_bib(task.task_id, draft.draft_id, draft.version + 1)
-    task = db.save_task(approval.review_draft(task, draft.draft_id, approve=True))
+    task = db.save_task(approval.review_draft(mark_supported(task, draft.draft_id), draft.draft_id, approve=True))
     task = db.save_task(approval.approve_export(task))
     assert export_bib(task.task_id).decode() == snippet
     from tempfile import TemporaryDirectory

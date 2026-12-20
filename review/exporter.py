@@ -11,9 +11,10 @@ from docx.shared import Pt, Inches
 from docx.oxml.ns import qn
 
 from core import database as db
-from literature.evidence import resolve_evidence
-from review.approval import body, can_export
-from review.citation import authors, citation_plan, format_citation, reference_parts
+from literature.evidence import request_evidence
+from review.approval import body, can_export, validate_download
+from review import trace
+from review.citation import authors, citation_plan, reference_parts
 
 
 def _bib_key(paper):
@@ -90,7 +91,7 @@ def _sources(task, drafts):
     sources = {}
     for draft in drafts:
         for ref in draft.evidence_ids:
-            paper, _ = resolve_evidence(task, ref)
+            paper, _ = request_evidence(task, ref)
             sources[paper.paper_id] = paper
     return list(sources.values())
 
@@ -100,7 +101,7 @@ def _bib_bytes(task, drafts):
     return ("\n\n".join(entries) + "\n").encode("utf-8") if entries else b""
 
 
-def _document(task, drafts):
+def _document(task, drafts, *, single=False, rehearsal=False):
     document = Document()
     style = document.styles["Normal"]
     style.font.name = "Calibri"
@@ -108,39 +109,37 @@ def _document(task, drafts):
     style.element.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), "宋体")
     document.add_heading(task.name, 0)
     if task.mode == "mock":
-        document.add_paragraph("模拟模式 · 未调用外部模型")
-    sources = {}
-    rows = []
-    for draft in drafts:
-        papers = {}
-        for ref in draft.evidence_ids:
-            paper, _ = resolve_evidence(task, ref)
-            papers[paper.paper_id] = paper
-            sources[paper.paper_id] = paper
-        rows.append((draft.claim, draft.english, list(papers.values())))
-    plan = citation_plan(list(sources.values()))
-    suffixes = {paper.paper_id: suffix for paper, suffix in plan}
-    for claim, english, papers in rows:
-        citations = sorted(format_citation(p, suffix=suffixes[p.paper_id])[1:-1] for p in papers)
-        document.add_paragraph(claim + " (" + "; ".join(citations) + ")")
-        if english:
-            document.add_paragraph(english + " (" + "; ".join(citations) + ")")
+        document.add_paragraph("离线彩排稿（模拟模式，未调用模型）" if rehearsal else "模拟模式 · 未调用外部模型")
+    if single:
+        checked = drafts[0].status == "approved" and drafts[0].checks
+        label = "单段已确认 · 非整篇正式稿" if checked else "未审核草稿 · 仅供单段核对"
+        document.add_paragraph(label, style="Subtitle")
+    report = trace.build(task, drafts, rehearsal=rehearsal)
+    for tag, paragraphs in report.paragraphs:
+        for text in paragraphs:
+            paragraph = document.add_paragraph(text)
+            paragraph.paragraph_format.keep_with_next = True
+        document.add_paragraph(tag, style="Caption")
     document.add_heading("参考文献", level=1)
-    for paper, suffix in plan:
+    for paper, suffix, entry in report.references:
+        if rehearsal:
+            document.add_paragraph(entry)
+            continue
         para = document.add_paragraph()
         para.paragraph_format.left_indent = Inches(0.5)
         para.paragraph_format.first_line_indent = Inches(-0.5)
         for text, italic in reference_parts(paper, suffix):
             para.add_run(text).italic = italic
-    if plan:
+    if report.references and not rehearsal:
         document.add_heading("BibTeX", level=1)
-        for paper, _ in plan:
+        for paper, _, _ in report.references:
             code = document.add_paragraph()
             code.paragraph_format.keep_together = True
             code.paragraph_format.space_after = Pt(10)
             run = code.add_run(_bib_entry(paper))
             run.font.name = "Consolas"
             run.font.size = Pt(9)
+    trace.append_evidence(document, report)
     return document
 
 
@@ -151,6 +150,7 @@ def _load_saved_draft(task_id, draft_id, expected_version):
         raise PermissionError("草稿已变更，请重新打开当前版本。")
     if not draft.claim.strip() or not draft.evidence_ids:
         raise ValueError("请先保存观点和关联证据。")
+    validate_download(task, draft)
     return task, draft
 
 
@@ -176,9 +176,21 @@ def export_draft_docx(task_id: str, draft_id: str, expected_version: int) -> byt
     """Build an editable Word file for precisely one saved draft and its references."""
     task, draft = _load_saved_draft(task_id, draft_id, expected_version)
     data = BytesIO()
-    _document(task, [draft]).save(data)
+    _document(task, [draft], single=True).save(data)
     if db.load_task(task_id) != task:
         raise PermissionError("生成文件期间任务已改变，请重新打开当前版本。")
+    return data.getvalue()
+
+
+def rehearsal_docx(task_id: str) -> bytes:
+    task = db.load_task(task_id)
+    if task.mode != "mock" or not can_export(task):
+        raise PermissionError("请先批准本次彩排导出。")
+    data = BytesIO()
+    _document(task, body(task), rehearsal=True).save(data)
+    latest = db.load_task(task_id)
+    if latest != task or not can_export(latest):
+        raise RuntimeError("任务在导出时发生变化，请重新检查。")
     return data.getvalue()
 
 

@@ -1,18 +1,17 @@
 """读取 B 保存的证据，按 A 的任务版本保存生成结果与编辑。"""
 import json
 from dataclasses import asdict, replace
-from functools import partial
 from hashlib import sha256
 
-from core import database as db, rehearsal, rehearsal_ui
+from core import claims, database as db, rehearsal, rehearsal_ui
 from core.navigation import navigate, review_button
 from core.models import Task
 from literature import annotations, reading, reading_ui, notes_ui
 from literature.evidence import distinct_evidence, resolve_evidence
 from generation import live_ui, live
-from review import approval, page as review_page
+from review import approval, check_ui, page as review_page
 from literature.page import _selection as _pdf_selection, annotation_search_results
-from generation.prompts import build_request
+from generation.prompts import COMPARISON, build_request
 from generation.qwen_client import generate
 from generation.summary import parse_summary
 from generation.synthesis import parse_synthesis
@@ -27,7 +26,7 @@ def save_changes(task: Task, edits: dict[str, str]) -> Task:
             raise ValueError("观点不能为空，原草稿已保留。")
         if text != draft.claim:
             changed.add(draft.draft_id)
-            draft = replace(draft, claim=text, version=draft.version + 1, status="pending")
+            draft = replace(draft, claim=text, version=draft.version + 1, status="pending", checks=())
         drafts.append(draft)
     if not changed:
         return task
@@ -36,8 +35,10 @@ def save_changes(task: Task, edits: dict[str, str]) -> Task:
 
 
 def _save_generated(task, request, *, revision_of=None, english_only=False, writing_context=None):
-    for ref in request.evidence_ids:
-        resolve_evidence(task, ref)
+    # 真实请求在消费授权时核对最新任务、原文和文件，模拟路径没有授权步骤。
+    if request.mode == "mock":
+        for ref in request.evidence_ids:
+            resolve_evidence(task, ref)
     result = generate(request)
     if request.mode == "live":
         # 授权事务已递增 revision，不能再使用发送前的快照保存。
@@ -49,18 +50,27 @@ def _save_generated(task, request, *, revision_of=None, english_only=False, writ
     drafts = ([parse_summary(task, request, result)] if request.kind == "summary"
               else parse_synthesis(task, request, result))
     if request.writing_intent:
-        # User-directed writing is a single editable paragraph with the union of cited evidence.
+        # 多条返回共用编辑框，仍保留各自的证据分配。
         refs = tuple(dict.fromkeys(ref for draft in drafts for ref in draft.evidence_ids))
-        paragraph = replace(drafts[0], claim=" ".join(d.claim for d in drafts),
-                            english=" ".join(d.english for d in drafts), evidence_ids=refs)
+        paragraph = replace(drafts[0], claim="\n".join(d.claim for d in drafts),
+                            english="\n".join(d.english for d in drafts), evidence_ids=refs,
+                            required_papers=request.required_papers)
+        if len(drafts) > 1:
+            paragraph = replace(paragraph, checks=tuple(c for d in drafts for c in claims.split_checks(d)))
         if revision_of is not None:
             current = next((d for d in task.drafts if d.draft_id == revision_of.draft_id), None)
             if current != revision_of:
                 raise RuntimeError("草稿已在其他窗口修改，请重新打开。")
             if english_only:
                 # Translate the recorded paragraph without rewriting its Chinese or citation history.
-                paragraph = replace(current, english=paragraph.english, version=current.version + 1,
-                                    status="pending")
+                translated = replace(current, english=paragraph.english, version=current.version + 1,
+                                     status="pending", checks=())
+                previous = [p for p in current.checks if p.text]
+                points = claims.split_checks(translated)
+                if previous and len(previous) == len(points):
+                    translated = replace(translated, checks=tuple(
+                        replace(p, evidence_ids=old.evidence_ids) for p, old in zip(points, previous)))
+                paragraph = translated
             else:
                 paragraph = replace(paragraph, draft_id=current.draft_id, version=current.version + 1)
             return db.save_task(replace(task,
@@ -89,7 +99,7 @@ _NEW_PARAGRAPH = "__new_paragraph__"
 
 def _reset_paragraph(st, key):
     for suffix in (":intent", ":intent-memory", ":search", ":search:q", ":selected",
-                   ":sync-refs", ":source", ":notice"):
+                   ":sync-refs", ":source", ":notice", ":compare", ":context"):
         st.session_state.pop(key + suffix, None)
     for entry in list(st.session_state):
         if isinstance(entry, str) and entry.startswith((key + ":manual:", key + ":draft-choice:")):
@@ -118,7 +128,6 @@ def _writing_intent(st, key, *, editing):
 def _evidence_workspace(st, task, key, current, evidence, papers, label, *, intent, ai):
     st.subheader("查找证据")
     if not current:
-        live_ui.discard_preview(task)
         st.info("请先保存论文原文作为写作证据。")
         st.button("整理文献", type="primary", on_click=navigate, args=("文献库",))
         if not task.papers:
@@ -192,20 +201,24 @@ def _reference_list(st, task, key, refs, evidence, papers, label):
 
 def _generate_workspace(st, task, key, ids, intent, saved):
     try:
-        live_ui.discard_preview(task)
-        if st.button("生成草稿", type="primary", width="stretch",
-                     disabled=not ids, key=key + ":generate"):
-            if not intent.strip():
-                st.info("先填一句这段想写什么。")
-                return
+        compare = st.checkbox("跨篇比较（覆盖全部所选论文）", key=key + ":compare")
+        context = st.checkbox("附加相关背景", key=key + ":context")
+        start = st.button("生成草稿", type="primary", width="stretch",
+                          disabled=not ids, key=key + ":generate")
+        st.caption("先预览，再决定是否发送。默认只使用所选摘录和写作意图。")
+        if start and not intent.strip():
+            st.info("先填一句这段想写什么。")
+            return
+        goal = (COMPARISON if compare else "") + intent.strip()
+        request = live_ui.writing_request(task, "write", ids, goal, start, "生成草稿",
+                                          include_context=context)
+        if request:
             with st.spinner("正在根据论文撰写…"):
-                updated = live_ui.submit_writing(task, ids, intent.strip(),
-                    partial(_save_generated, writing_context=(intent.strip(), [])))
+                updated = _save_generated(task, request, writing_context=(goal, []))
             result = updated.drafts[-1]
             st.session_state[key + ":active-draft"] = result.draft_id
             st.session_state[key + ":sync-refs"] = result.evidence_ids
-            saved("草稿已生成，可以继续修改。")
-        st.caption("点击生成会向 AI 发送写作意图、本段引用的原文和少量相关背景，不发送整篇论文。")
+            saved("草稿已生成，请逐条核对原文。")
     except (ValueError, RuntimeError, PermissionError) as exc:
         st.warning(str(exc))
 
@@ -350,19 +363,21 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
         if ai and not draft.english:
             st.caption("补生成只向 AI 发送已保存的中文和本段引用，不发送论文全文。"
                        "改过引用时请先保存。")
-            if st.button("补生成英文", key=f"{key}:complete-en:{draft.draft_id}",
-                         disabled=stale or changed or not draft.evidence_ids):
-                instruction = ("只为以下已保存的中文段落补写对应的一段英文。忠实翻译，不增加、删改或推断事实，"
-                               "保留原有引用的语义。JSON 的 claim 填原中文，english 填完整英文段落。原文："
-                               + json.dumps(draft.claim, ensure_ascii=False))
-                try:
-                    with st.spinner("正在补生成英文…"):
-                        live_ui.submit_writing(task, draft.evidence_ids, instruction,
-                                               partial(_save_generated, english_only=True), draft=draft,
-                                               include_context=False)
-                    saved("英文段落已补生成，草稿需重新审核。")
-                except (ValueError, RuntimeError, PermissionError) as error:
-                    st.warning(str(error))
+            translate = st.button("补生成英文", key=f"{key}:complete-en:{draft.draft_id}",
+                                  disabled=stale or changed or not draft.evidence_ids)
+            instruction = ("只为以下已保存的中文段落补写对应的一段英文。忠实翻译，不增加、删改或推断事实，"
+                           "保留原有引用的语义。JSON 的 claim 填原中文，english 填完整英文段落。原文："
+                           + json.dumps(draft.claim, ensure_ascii=False))
+            try:
+                if not changed and not stale:
+                    request = live_ui.writing_request(task, "translate", draft.evidence_ids, instruction,
+                                                      translate, "补生成英文", draft=draft)
+                    if request:
+                        with st.spinner("正在补生成英文…"):
+                            _save_generated(task, request, revision_of=draft, english_only=True)
+                        saved("英文段落已补生成，草稿需重新审核。")
+            except (ValueError, RuntimeError, PermissionError) as error:
+                st.warning(str(error))
         if changed:
             st.warning("还有未保存的修改；保存后需要重新确认。")
         save_col, confirm_col = st.columns(2)
@@ -375,7 +390,7 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
                     raise ValueError("请至少选择一条有效证据。")
                 changed_task = approval.edit_draft(task, draft.draft_id, claim, refs)
                 current = next(d for d in changed_task.drafts if d.draft_id == draft.draft_id)
-                replacement = replace(current, english=en, version=draft.version + 1, status="pending")
+                replacement = replace(current, english=en, version=draft.version + 1, status="pending", checks=())
                 db.save_task(replace(changed_task, drafts=[replacement if d.draft_id == draft.draft_id else d
                                                            for d in changed_task.drafts],
                                      approvals=[a for a in changed_task.approvals
@@ -383,10 +398,11 @@ def _paragraph_workspace(st, task, key, evidence, papers, saved, *, ai):
                 saved("已保存同一段的修改，待确认。")
             except (ValueError, RuntimeError, PermissionError) as error:
                 st.error(str(error))
+        reviewed, ready = (task, False) if changed or stale else check_ui.panel(st, task, draft, editor_key)
         if confirm_col.button("确认这段", type="primary", key=editor_key + ":confirm",
-                              disabled=changed or stale or draft.status == "approved"):
+                              disabled=not ready):
             try:
-                db.save_task(approval.review_draft(task, draft.draft_id, approve=True))
+                db.save_task(approval.review_draft(reviewed, draft.draft_id, approve=True))
                 saved("已确认这段，可纳入整篇导出。")
             except (ValueError, RuntimeError, PermissionError) as error:
                 st.error(str(error))
@@ -403,42 +419,40 @@ def _revise_paragraph(st, task, key, draft, text, english, selected_refs, saved)
     request_key = f"{key}:revision-request:{draft.draft_id}:{draft.version}"
     # A fresh widget identity clears the browser-side form after a successful
     # revision. Keep the identity on failure so the typed request is retained.
-    with st.form(request_key + ":form", border=False, enter_to_submit=False):
-        prompt = st.text_area("修改要求", key=request_key, max_chars=2000, height=90,
-                              placeholder="例如：缩短到 200 字，突出方法差异")
-        submitted = st.form_submit_button("发送修改要求", type="primary", disabled=not selected_refs)
+    prompt = st.text_area("修改要求", key=request_key, max_chars=2000, height=90,
+                          placeholder="例如：缩短到 200 字，突出方法差异").strip()
+    context = st.checkbox("附加相关背景", key=request_key + ":context")
+    history = history[-7:]
+    share_history = bool(history) and st.checkbox("附加之前的修改要求", key=request_key + ":history")
+    submitted = st.button("预览修改请求", type="primary", disabled=not selected_refs, key=request_key + ":preview")
     if not selected_refs:
         st.caption("先加入一条有效引用，再发送修改要求。")
-    st.caption("仅点击发送才向 AI 提交当前草稿、修改要求和相关证据，不发送整篇论文。")
+    st.caption("本次将预览原写作意图、当前中英文、修改要求和所选证据。")
     if history:
         with st.expander("之前的修改要求"):
             for message in history:
                 st.write(message)
-    if submitted:
-        prompt = prompt.strip()
-        if not prompt:
-            st.info("先输入你想怎么修改。")
-            return
-        refs = selected_refs
-        original_intent = db.writing_context(task.task_id, draft.draft_id)[0] or st.session_state.get(key + ":intent-memory", "")
-        history = history[-7:]
-        instruction = ("直接在同一段已有草稿上应用最新修改要求，不另起段落。"
-                       "没有要求修改的内容和已有依据应保留，只输出修改后的完整段落。"
-                       f"原写作意图：{original_intent}；此前修改要求：{json.dumps(history, ensure_ascii=False)}；"
-                       f"当前中文草稿：{text}；当前英文草稿：{english}；最新修改要求：{prompt}")
-        try:
-            if not refs:
-                raise ValueError("请先给本段添加至少一条引用。")
+    if submitted and not prompt:
+        st.info("先输入你想怎么修改。")
+        return
+    original_intent = db.writing_context(task.task_id, draft.draft_id)[0] or st.session_state.get(key + ":intent-memory", "")
+    prior = f"此前修改要求：{json.dumps(history, ensure_ascii=False)}。" if share_history else ""
+    instruction = ((COMPARISON if draft.required_papers else "") +
+                   "直接在同一段已有草稿上应用最新修改要求，不另起段落。保留未要求修改的内容和已有依据。"
+                   f"原写作意图：{original_intent}。{prior}当前中文草稿：{text}。当前英文草稿：{english}。最新修改要求：{prompt}")
+    try:
+        request = live_ui.writing_request(task, "revise", selected_refs, instruction, submitted,
+                                          "修改段落", draft=draft, include_context=context)
+        if request:
             with st.spinner("正在调整草稿…"):
-                updated = live_ui.submit_writing(task, refs, instruction,
-                    partial(_save_generated, writing_context=(original_intent, [*history, prompt])), draft=draft)
+                updated = _save_generated(task, request, revision_of=draft,
+                                          writing_context=(original_intent, [*history, prompt]))
             st.session_state[history_key] = [*history, prompt]
             revised = next(d for d in updated.drafts if d.draft_id == draft.draft_id)
             st.session_state[key + ":sync-refs"] = revised.evidence_ids
             saved(f"已更新同一段草稿（v{revised.version}）。")
-        except (ValueError, RuntimeError, PermissionError, KeyError, OSError) as error:
-            st.warning(f"这次修改没有保存。原段落和你的修改要求已保留，未自动重发。{error}")
-
+    except (ValueError, RuntimeError, PermissionError, KeyError, OSError) as error:
+        st.warning(f"这次修改没有保存。原段落和你的修改要求已保留，未自动重发。{error}")
 
 
 def render(task_id: str) -> None:
@@ -466,10 +480,10 @@ def render(task_id: str) -> None:
         refreshed = approval.invalidate_stale(task)
         if refreshed != task:
             task = db.save_task(refreshed)
-            st.warning("部分确认因原文更新已失效，请重新核对。")
+            st.warning("部分确认缺少逐条核对或原文已更新，请重新核对。")
     if real:
         st.caption("AI 根据写作意图和本段引用辅助撰写。")
-        live_ui.show_pending_requests(task)
+        live_ui.show_pending_requests(task)  # 可撤销其他会话遗留的请求
     else:
         st.caption("本地模拟，仅按已收录的原文匹配预写内容。其他摘录可手写观点，不会发送给模型。")
     if message := st.session_state.pop(key + ":notice", None):

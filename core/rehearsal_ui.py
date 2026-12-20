@@ -3,7 +3,7 @@
 import streamlit as st
 
 from core import database as db, rehearsal
-from literature.evidence import resolve_evidence
+from review import approval, check_ui, trace
 
 
 def write(task_id: str) -> None:
@@ -35,6 +35,10 @@ def write(task_id: str) -> None:
 
 def review(task_id: str) -> None:
     task = db.load_task(task_id)
+    refreshed = approval.invalidate_stale(task)
+    if refreshed != task:
+        task = db.save_task(refreshed)
+        st.warning("部分旧审批缺少逐条核对或原文已更新，请重新核对。")
     st.title("审核与导出")
     st.caption("离线彩排仅导出当前批准的综述，使用简式编号引用。单篇摘要和已拒绝的观点不进入正文。")
     labels = {"pending": "待审核", "approved": "已批准", "rejected": "已拒绝"}
@@ -44,22 +48,20 @@ def review(task_id: str) -> None:
             continue
         with st.container(border=True):
             st.subheader(f"综述 v{draft.version}　{labels[draft.status]}")
-            for ref in draft.evidence_ids:
-                try:
-                    paper, item = resolve_evidence(task, ref)
-                except ValueError as exc:
-                    st.warning(str(exc))
-                    continue
-                location = f"第 {item.page} 页" if item.page else "摘要"
-                st.caption(f"{paper.title}　{location}")
-                st.text(item.text)
             key = f"{task_id}:{draft.draft_id}:{draft.version}"
             text = st.text_area("正文", draft.claim, key=f"text:{key}")
             changed = text.strip() != draft.claim
             edited |= changed
+            versions = {p.paper_id: p.version for p in task.papers}
+            stale = any(e.paper_version != versions[e.paper_id] for e in task.evidence
+                        if e.evidence_id in draft.evidence_ids)
+            if stale:
+                st.warning("来源发生变化，请拒绝此条后重新选取原文。")
+            reviewed, ready = (task, False) if changed or stale else check_ui.panel(st, task, draft, key)
             yes, no = st.columns(2)
-            if yes.button("保存修改并重新审核" if changed else "批准此条", key=f"yes:{key}", type="primary"):
-                rehearsal.review_claim(task, draft.draft_id, text, approve=True)
+            if yes.button("保存修改并重新审核" if changed else "批准此条", key=f"yes:{key}",
+                          type="primary", disabled=stale or not (ready or changed)):
+                rehearsal.review_claim(reviewed, draft.draft_id, text, approve=True)
                 st.rerun()
             if no.button("拒绝此条", key=f"no:{key}", disabled=changed):
                 rehearsal.review_claim(task, draft.draft_id, text, approve=False)
@@ -67,7 +69,10 @@ def review(task_id: str) -> None:
     body = rehearsal.body(task)
     if edited or not body or any(d.status != "approved" for d in body):
         st.info("完成正文逐条审核后，才能批准导出。")
-    elif not any(a.draft_id is None for a in task.approvals):
+        return
+    with st.expander("彩排稿预览", expanded=True):
+        trace.preview(st, trace.build(task, body, rehearsal=True))
+    if not any(a.draft_id is None for a in task.approvals):
         if st.button("批准本次导出", key=f"approve:{task_id}:{task.revision}", type="primary"):
             rehearsal.approve_export(task)
             st.rerun()

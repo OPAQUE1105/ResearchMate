@@ -3,7 +3,7 @@ import json
 import re
 from uuid import uuid4
 from core.models import GenerationRequest
-from literature.pdf_parser import open_paper_pdf, page_text
+from literature.pdf_parser import paper_texts
 
 
 def reading_prompt(task, kind, value):
@@ -18,8 +18,7 @@ def reading_prompt(task, kind, value):
     paper = next((p for p in task.papers if p.paper_id == value), None)
     if not paper:
         raise ValueError("来源论文不存在。")
-    with open_paper_pdf(paper) as doc:
-        pages = [f"[PDF {i}] " + " ".join(page_text(p).split()) for i, p in enumerate(doc, 1)]
+    pages = [f"[PDF {i}] " + " ".join(text.split()) for i, text in enumerate(paper_texts(paper), 1)]
     if not any(len(page) > 18 for page in pages) or sum(map(len, pages)) > 150000:
         raise ValueError("正文缺失或超过单次处理上限，请手写大意。")
     return ('概括以下整篇论文的研究问题、方法、主要结果和局限，重要结论标注 PDF 页码。'
@@ -68,10 +67,9 @@ def rank(text, terms):
 
 def passages(paper, terms):
     hits = []
-    with open_paper_pdf(paper) as doc:
-        for number, page in enumerate(doc, 1):
-            for sentence in re.split(r"(?<=[.!?。！？])\s+", page_text(page)):
-                score = rank(sentence, terms)
-                if score and 15 <= len(sentence) <= 1200:
-                    hits.append((score, number, sentence.strip()))
+    for number, text in enumerate(paper_texts(paper), 1):
+        for sentence in re.split(r"(?<=[.!?。！？])\s+", text):
+            score = rank(sentence, terms)
+            if score and 15 <= len(sentence) <= 1200:
+                hits.append((score, number, sentence.strip()))
     return sorted(hits, key=lambda hit: -hit[0])[:8]

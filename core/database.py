@@ -9,7 +9,7 @@ from pathlib import Path
 import sqlite3
 
 from core.config import DATA_DIR, ROOT
-from core.models import Approval, Consent, Draft, Evidence, Overview, Paper, Task
+from core.models import Approval, ClaimCheck, Consent, Draft, Evidence, Overview, Paper, Task
 from core.validation import record_ids, validate_snapshot
 
 _path = DATA_DIR / "researchmate.sqlite3"
@@ -73,8 +73,12 @@ def decode_task(data: dict) -> Task:
     for key, cls in (("overviews", Overview), ("papers", Paper), ("evidence", Evidence),
                      ("consents", Consent), ("approvals", Approval)):
         fields[key] = [cls(**item) for item in fields.get(key, [])]
-    fields["drafts"] = [Draft(**{**d, "evidence_ids": tuple(d["evidence_ids"])})
-                        for d in fields.get("drafts", [])]
+    fields["drafts"] = [
+        Draft(**{**d, "evidence_ids": tuple(d["evidence_ids"]),
+                 "required_papers": tuple(d.get("required_papers", ())),
+                 "checks": tuple(ClaimCheck(**{**c, "evidence_ids": tuple(c["evidence_ids"])})
+                                 for c in d.get("checks", ()))})
+        for d in fields.get("drafts", [])]
     return Task(**fields)
 
 
