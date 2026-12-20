@@ -24,7 +24,13 @@ def _more(task, current_id):
         if task.consents:
             with st.expander("外发授权记录"):
                 for item in task.consents:
-                    st.text(f"{item.request_id[:8]} · {item.status}")
+                    result = {"unknown": "结果未知，未自动重发", "received": "已收到响应",
+                              "failed": "服务返回错误"}.get(item.outcome, "")
+                    status = {"pending": "待确认", "denied": "已拒绝", "revoked": "已撤销",
+                              "allowed": "已授权", "consumed": "已使用"}.get(item.status, item.status)
+                    st.text(" · ".join(filter(None, [item.request_id[:8], item.purpose, item.model, status, result])))
+                    if item.endpoint:
+                        st.caption(item.endpoint)
         st.divider()
         st.caption("删除后将清除该任务的记录及独占上传文件。")
         confirmed = st.checkbox("确认永久删除该任务", key=f"delete:{key}")

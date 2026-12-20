@@ -1,26 +1,25 @@
 """A 的离线联调工具。只处理 mock 任务，不调用模型，也不授予外发许可。"""
 
-from dataclasses import asdict, replace
-from hashlib import sha256
-from io import BytesIO
+from dataclasses import replace
 import json
 from pathlib import Path
 from uuid import uuid4
 
-from docx import Document
 import pymupdf
 
 from core import database as db
 from core.config import DEMO_FILE, ROOT
-from core.models import Approval, Draft, Task
-from core.task_manager import open_task
+from core.models import Draft, Task
+from core import claims
+from review import approval
+from review.exporter import rehearsal_docx
 from literature.evidence import resolve_evidence
 from literature.pdf_parser import import_pdf_bytes
 
 VIDEO_SAMPLE = ROOT / "samples/papers/video-physics/video-physics-evidence.json"
 _COMPARISON = (
-    "三项研究采用不同的物理一致性判据。PhysQ2QBench 用自由落体的时间与位移关系检验运动，"
-    "PhyWorldBench 区分画面是否符合描述与动作是否符合物理规律，"
+    "三项研究采用不同的物理一致性判据。PhysQ2QBench 用自由落体的时间与位移关系检验运动。"
+    "PhyWorldBench 区分画面是否符合描述与动作是否符合物理规律。"
     "VidPhysOracle 则把生成结果与物理仿真给出的参考轨迹进行比较。"
 )
 
@@ -93,50 +92,23 @@ def add_claim(task: Task, text: str, refs: tuple[str, ...]) -> Task:
     return db.save_task(replace(task, drafts=[*task.drafts, draft]))
 
 
-def _stamp(task: Task, draft: Draft) -> Approval:
-    sources = [(asdict(p), asdict(e)) for p, e in
-               (resolve_evidence(task, ref) for ref in draft.evidence_ids)]
-    content = json.dumps([task.task_id, asdict(draft), sources], sort_keys=True)
-    return Approval(task.task_id, sha256(content.encode()).hexdigest(), draft.draft_id, draft.version)
-
-
 def review_claim(task: Task, draft_id: str, text: str, *, approve: bool) -> Task:
     _mock_only(task)
-    draft = next((d for d in task.drafts if d.draft_id == draft_id), None)
-    if draft is None:
-        raise KeyError(draft_id)
+    draft = next(d for d in task.drafts if d.draft_id == draft_id)
     if draft.kind != "synthesis" or not text.strip():
         raise ValueError("请填写综述正文。")
-    approvals = [a for a in task.approvals if a.draft_id not in (None, draft_id)]
     if text.strip() != draft.claim:
-        updated = replace(draft, claim=text.strip(), version=draft.version + 1, status="pending", origin="manual")
-    else:
-        updated = replace(draft, status="approved" if approve else "rejected")
-        if approve:
-            approvals.append(_stamp(task, updated))
-    drafts = [updated if d.draft_id == draft_id else d for d in task.drafts]
-    return db.save_task(replace(task, drafts=drafts, approvals=approvals))
+        return db.save_task(approval.edit_draft(task, draft_id, text, draft.evidence_ids))
+    return db.save_task(approval.review_draft(task, draft_id, approve=approve))
 
 
 def body(task: Task) -> list[Draft]:
-    return [d for d in task.drafts if d.kind == "synthesis" and d.status != "rejected"]
-
-
-def _final(task: Task) -> Approval:
-    _mock_only(task)
-    included = body(task)
-    if not included or any(d.status != "approved" for d in included):
-        raise PermissionError("请先逐条审核正文。")
-    stamps = [_stamp(task, draft) for draft in included]
-    if any(stamp not in task.approvals for stamp in stamps):
-        raise PermissionError("正文或原文已改变，请重新审核。")
-    content = json.dumps([task.name, [a.snapshot_hash for a in stamps]])
-    return Approval(task.task_id, sha256(content.encode()).hexdigest())
+    return approval.body(task)
 
 
 def approve_export(task: Task) -> Task:
-    approvals = [a for a in task.approvals if a.draft_id is not None]
-    return db.save_task(replace(task, approvals=[*approvals, _final(task)]))
+    _mock_only(task)
+    return db.save_task(approval.approve_export(task))
 
 
 def create_complete_sample() -> Task:
@@ -147,36 +119,16 @@ def create_complete_sample() -> Task:
     claim = suggested_claim(task, refs)
     if not claim:
         raise ValueError("演示证据已变化，请重新核对。")
-    draft = Draft(uuid4().hex, 1, claim, refs, status="approved", origin="mock")
+    draft = Draft(uuid4().hex, 1, claim, refs, origin="mock")
+    # 预置通过仅用于明确标为模拟审批的独立样例。
+    links = (refs, *((ref,) for ref in refs))
+    points = tuple(replace(c, evidence_ids=ids, support="full")
+                   for c, ids in zip(claims.split_checks(draft), links, strict=True))
+    draft = replace(draft, checks=points, required_papers=tuple(p.paper_id for p in task.papers))
     task.drafts.append(draft)
-    task.approvals.append(_stamp(task, draft))
-    task.approvals.append(_final(task))
-    return db.save_task(task)
+    return approve_export(approval.review_draft(task, draft.draft_id, approve=True))
 
 
 def export_word(task_id: str) -> bytes:
     """返回可编辑的离线彩排稿，发布前重新检查版本和文件。"""
-    task = open_task(task_id)
-    if _final(task) not in task.approvals:
-        raise PermissionError("请先批准本次导出。")
-    document = Document()
-    document.add_heading(task.name, 0)
-    document.add_paragraph("离线彩排稿（模拟模式，未调用模型）")
-    papers = {}
-    for draft in body(task):
-        citations = []
-        for ref in draft.evidence_ids:
-            paper, item = resolve_evidence(task, ref)
-            index = papers.setdefault(paper, len(papers) + 1)
-            where = f"第 {item.page} 页" if item.page else "摘要"
-            citations.append(f"[{index}，{where}]")
-        document.add_paragraph(draft.claim + " " + " ".join(citations))
-    document.add_heading("参考文献", 1)
-    for paper, index in papers.items():
-        entry = " ".join(str(v) for v in (paper.author, paper.year, paper.title, paper.url or paper.doi) if v)
-        document.add_paragraph(f"[{index}] {entry}")
-    buffer = BytesIO()
-    document.save(buffer)
-    if open_task(task_id) != task:
-        raise RuntimeError("任务在导出时发生变化，请重新检查。")
-    return buffer.getvalue()
+    return rehearsal_docx(task_id)

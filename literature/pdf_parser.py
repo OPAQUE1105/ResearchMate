@@ -1,6 +1,7 @@
 """从 PDF 文本层读取物理页，并校验已登记的来源文件。"""
 
 from dataclasses import fields, replace
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -51,8 +52,7 @@ def page_text(page: pymupdf.Page) -> str:
     return page.get_text(flags=_TEXT_FLAGS)
 
 
-def open_paper_pdf(paper: Paper) -> pymupdf.Document:
-    """从通过指纹校验的文件字节打开论文。调用方负责关闭文档。"""
+def _paper_path(paper: Paper) -> Path:
     if not paper.pdf_path or not paper.sha256:
         raise ValueError("此论文没有已登记的 PDF 文件和指纹。")
 
@@ -61,14 +61,45 @@ def open_paper_pdf(paper: Paper) -> pymupdf.Document:
     path = (root / relative_path).resolve()
     if relative_path.anchor or not path.is_relative_to(root):
         raise ValueError("PDF 路径必须位于 ResearchMate 项目目录内。")
+    return path
+
+
+def _verified_bytes(path: Path, digest: str) -> bytes:
     try:
         content = path.read_bytes()
     except OSError as error:
         raise ValueError("无法读取已登记的 PDF 文件。") from error
-    if sha256(content).hexdigest() != paper.sha256:
+    if sha256(content).hexdigest() != digest:
         raise ValueError("PDF 文件已变更，请重新确认来源版本。")
+    return content
 
-    return _open_pdf(content)
+
+def open_paper_pdf(paper: Paper) -> pymupdf.Document:
+    """从通过指纹校验的文件字节打开论文。调用方负责关闭文档。"""
+    return _open_pdf(_verified_bytes(_paper_path(paper), paper.sha256))
+
+
+def verify_paper_file(paper: Paper) -> None:
+    """发送前重新核对磁盘内容，不依赖缓存或文件时间。"""
+    _verified_bytes(_paper_path(paper), paper.sha256)
+
+
+@lru_cache(maxsize=12)
+def _text_pages(path: Path, digest: str, version: int, stamp: tuple[int, ...]) -> tuple[str, ...]:
+    # 仅保留不可变的页文本，不跨线程共享 PyMuPDF 文档或保留原始 PDF。
+    with _open_pdf(_verified_bytes(path, digest)) as document:
+        return tuple(page_text(page) for page in document)
+
+
+def paper_texts(paper: Paper) -> tuple[str, ...]:
+    """模型请求及全文搜索复用同一来源版本的文本，文件变化或缺失立即失效。"""
+    path = _paper_path(paper)
+    try:
+        stat = path.stat()
+    except OSError as error:
+        raise ValueError("无法读取已登记的 PDF 文件。") from error
+    stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    return _text_pages(path, paper.sha256, paper.version, stamp)
 
 
 def read_paper_page(paper: Paper, page: int) -> str:

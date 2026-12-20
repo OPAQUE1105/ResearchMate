@@ -2,13 +2,13 @@ import json
 from uuid import uuid4
 
 from core.models import Draft, GenerationRequest, GenerationResult, Task
-from generation.prompts import _prompt
+from generation.prompts import request_prompt
 
 
 def parse_claims(task, request, result, kind):
     if (request.kind != kind or request.task_id != task.task_id or task.mode != request.mode
             or not request.request_id or result.request_id != request.request_id
-            or request.prompt != _prompt(task, kind, request.evidence_ids, request.writing_intent)):
+            or request.prompt != request_prompt(task, request)):
         raise ValueError("请求、任务或证据已变化，请重新预览。")
     data = json.loads(result.text)
     rows = data.get("claims") if isinstance(data, dict) else None
@@ -36,6 +36,10 @@ def parse_claims(task, request, result, kind):
                             origin=request.mode, english=english.strip() if isinstance(english, str) else ""))
     if kind == "synthesis" and len(cited) < 2 and not request.writing_intent:
         raise ValueError("综述实际引用不足两篇论文。")
+    missing = set(request.required_papers) - cited
+    if missing:
+        titles = "、".join(p.title for p in task.papers if p.paper_id in missing)
+        raise ValueError(f"跨篇比较缺少下列论文的引用，未保存草稿：{titles}")
     return drafts
 
 

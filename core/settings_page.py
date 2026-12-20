@@ -1,4 +1,6 @@
 """Model configuration for a local ResearchMate installation."""
+from uuid import uuid4
+
 import streamlit as st
 
 from core import config, model_settings
@@ -39,7 +41,7 @@ def render(task_id: str) -> None:
             st.session_state.pop(secret_widget, None)
         secret = st.text_input("API Key", type="password", key=secret_widget,
                                placeholder="已配置，留空沿用" if has_key else "输入你的 API Key")
-        st.caption("密钥仅保存在本机模型设置中。测试连接会发送一条简短测试消息，可能产生少量用量。")
+        st.caption("密钥保存在本机。确认测试连接后，密钥将用于向下方地址认证，并发送一条可能产生少量用量的测试消息。")
         values = model_settings.read()
         values.update({"LLM_PROVIDER": provider, model_field: model.strip()})
         if secret:
@@ -63,20 +65,47 @@ def render(task_id: str) -> None:
                 st.rerun()
             except (ValueError, OSError) as error:
                 st.error(str(error))
-        if test.button("测试连接", width="stretch"):
-            try:
-                with st.spinner("正在测试连接…"):
-                    live.test_connection(candidate)
-                st.success("连接成功，模型可用。")
-            except (ValueError, RuntimeError) as error:
-                st.error(str(error))
+        preview_key = "connection-preview"
+        try:
+            if test.button("测试连接", width="stretch"):
+                st.session_state[preview_key] = (provider, *live.configuration(candidate), uuid4().hex)
+            if preview_key in st.session_state:
+                service, model_id, address, request_id = st.session_state[preview_key]
+                if service != provider or (model_id, address) != live.configuration(candidate):
+                    st.session_state.pop(preview_key)
+                    st.info("模型或地址已变更，请重新预览。")
+                else:
+                    box = st.empty()
+                    with box.container(border=True):
+                        st.subheader("确认测试连接")
+                        st.text(f"{model_id} · {address}")
+                        st.caption("仅发送以下测试消息，不会上传任务或论文。")
+                        st.json(live.connection_body(model_id))
+                        confirm, reject = st.columns(2)
+                        send = confirm.button("仅同意本次发送", key="test-send:" + request_id, type="primary")
+                        deny = reject.button("拒绝发送", key="test-deny:" + request_id)
+                    if send or deny:
+                        st.session_state.pop(preview_key)
+                        box.empty()
+                    if send:
+                        with st.spinner("正在测试连接…"):
+                            live.test_connection(candidate)
+                        st.success("连接成功，模型可用。")
+                    elif deny:
+                        st.info("未发送测试消息。")
+        except (ValueError, RuntimeError) as error:
+            st.session_state.pop(preview_key, None)
+            st.error(str(error))
         if remove.button("清除密钥", width="stretch", disabled=not has_key):
-            stored = model_settings.read()
-            stored[key_field] = ""
-            model_settings.save(stored)
-            st.session_state["model-settings-notice"] = "该服务商的密钥已清除。"
-            st.session_state["clear-model-key-input"] = provider
-            st.rerun()
+            try:
+                stored = model_settings.read()
+                stored[key_field] = ""
+                model_settings.save(stored)
+                st.session_state["model-settings-notice"] = "该服务商的密钥已清除。"
+                st.session_state["clear-model-key-input"] = provider
+                st.rerun()
+            except (ValueError, OSError) as error:
+                st.error(str(error))
         st.divider()
         try:
             _, endpoint = live.configuration(candidate)

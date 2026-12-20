@@ -4,7 +4,7 @@ from typing import Literal
 from uuid import uuid4
 
 from core.models import Evidence, Paper, Task
-from literature.pdf_parser import read_paper_page
+from literature.pdf_parser import paper_texts, read_paper_page
 
 
 class DuplicateEvidenceError(ValueError):
@@ -66,6 +66,21 @@ def create_abstract_evidence(task: Task, paper_id: str, abstract: str, text: str
 
 def resolve_evidence(task: Task, evidence_id: str) -> tuple[Paper, Evidence]:
     """核对归属、版本及可用性，返回来源与证据。"""
+    return _resolve(task, evidence_id, read_paper_page)
+
+
+def request_evidence(task: Task, evidence_id: str) -> tuple[Paper, Evidence]:
+    """与生成请求共用页文本。消费授权时另行重新校验整份文件。"""
+    def read_page(paper, number):
+        pages = paper_texts(paper)
+        if type(number) is not int or not 1 <= number <= len(pages):
+            raise ValueError("PDF 页码无效，页码从 1 开始。")
+        return pages[number - 1]
+
+    return _resolve(task, evidence_id, read_page)
+
+
+def _resolve(task, evidence_id, read_page):
     item = next((item for item in task.evidence if item.evidence_id == evidence_id), None)
     if item is None:
         raise KeyError(evidence_id)
@@ -74,7 +89,7 @@ def resolve_evidence(task: Task, evidence_id: str) -> tuple[Paper, Evidence]:
         raise ValueError("论文版本已变更，请重新选取证据。")
 
     if item.source == "pdf" and item.page is not None:
-        _verify_excerpt(read_paper_page(paper, item.page), item.text)
+        _verify_excerpt(read_page(paper, item.page), item.text)
     elif item.source != "abstract" or item.page is not None or not item.text.strip():
         raise ValueError("证据缺少有效的来源位置或原文。")
     return paper, item

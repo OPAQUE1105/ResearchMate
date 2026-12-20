@@ -4,7 +4,7 @@ from pathlib import Path
 import streamlit as st
 
 from core import database, page as tasks, settings_page, task_manager
-from generation import page as writing
+from generation import live_ui, page as writing
 from literature import page as papers
 from core.navigation import navigate
 
@@ -72,6 +72,7 @@ def _workspace() -> None:
             key=f"workspace-nav:{route}",
             on_click=navigate, args=("文献库" if route == "sources" else label,),
         )
+    live_ui.begin_page(task_id, selected)
     if selected not in ("任务管理", "模型设置"):
         try:
             task_manager.open_task(task_id)
@@ -80,6 +81,7 @@ def _workspace() -> None:
             if selected != "文献与摘录":
                 return
     pages[selected](task_id)
+    live_ui.end_page()
 
 
 if __name__ == "__main__":

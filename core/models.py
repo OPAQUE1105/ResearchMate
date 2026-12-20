@@ -46,6 +46,16 @@ class Evidence:
 
 
 @dataclass(frozen=True)
+class ClaimCheck:
+    """中英观点及其实际依据。支持程度只能由人核对。"""
+
+    text: str
+    english: str
+    evidence_ids: tuple[str, ...]
+    support: Literal["pending", "full", "partial", "none"] = "pending"
+
+
+@dataclass(frozen=True)
 class Draft:
     """一个可独立审核的观点。evidence_ids 对应当前任务内的原文。"""
 
@@ -57,6 +67,8 @@ class Draft:
     kind: Kind = "synthesis"
     origin: Literal["manual", "mock", "live"] = "manual"
     english: str = ""
+    checks: tuple[ClaimCheck, ...] = ()
+    required_papers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -74,6 +86,11 @@ class GenerationRequest:
     max_tokens: int
     reading_input: str = ""
     writing_intent: str = ""
+    include_context: bool = True
+    required_papers: tuple[str, ...] = ()
+    purpose: str = ""
+    draft_id: str = ""
+    draft_version: int = 0
 
 
 @dataclass(frozen=True)
@@ -84,6 +101,10 @@ class Consent:
     request_id: str
     request_hash: str
     status: ConsentStatus = "pending"
+    purpose: str = ""
+    model: str = ""
+    endpoint: str = ""
+    outcome: str = ""
 
 
 @dataclass(frozen=True)

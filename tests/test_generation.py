@@ -3,6 +3,7 @@ import unittest
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from conftest import select_supported
 from core import database as db, rehearsal, task_manager as tm
 from core.config import ROOT
 from generation.page import _save_generated
@@ -127,6 +128,7 @@ def test_generate_edit_reopen_review_and_isolate(local_store):
     assert db.load_task(task.task_id).drafts[-1].kind == "summary"
     app.button(key="workspace-nav:review").click().run()
     for draft in saved.drafts:
+        select_supported(app)
         next(b for b in app.button if b.label == "批准此条" and not b.disabled
              and "yes:" + task.task_id + ":" + draft.draft_id in b.key).click().run()
     _click(app, "批准本次导出")

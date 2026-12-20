@@ -52,9 +52,15 @@ def _check_consents(task: Task, previous: Task) -> None:
         if before is None:
             if consent.status != "pending":
                 raise ValueError("新请求必须先保存待授权预览。")
-        elif (consent.request_hash != before.request_hash or
+        elif (replace(before, status=consent.status, outcome=consent.outcome) != consent or
               consent.status != before.status and consent.status not in _TRANSITIONS[before.status]):
             raise RuntimeError("请求内容或授权状态发生冲突，请重新预览。")
+        if consent.outcome and (consent.status != "consumed" or consent.outcome not in ("unknown", "received", "failed")):
+            raise ValueError("外发结果状态无效。")
+        if before and before.outcome and before.outcome != consent.outcome and not (
+            before.outcome == "unknown" and consent.outcome in ("received", "failed")
+        ):
+            raise RuntimeError("已记录的调用结果不能回退。")
     if old:
         raise RuntimeError("不能移除已保存的授权历史。")
 
@@ -123,8 +129,13 @@ def validate_snapshot(task: Task, previous: Task) -> Task:
         if not isinstance(refs, tuple) or not refs or not set(refs) <= evidence.keys():
             raise ValueError("草稿必须关联本任务的证据。")
         old = old_drafts.get(draft.draft_id)
-        if old and old != replace(draft, status=old.status) and draft.version <= old.version:
+        if old and old != replace(draft, status=old.status, checks=old.checks) and draft.version <= old.version:
             raise RuntimeError("修改草稿必须递增版本。")
+        if draft.checks:
+            from core.claims import validate_checks
+            validate_checks(draft, complete=False)
+        if old and old.checks != draft.checks and old.status == "approved" and draft.status == "approved":
+            raise ValueError("变更核对记录前请先撤回本段确认。")
         if stale.intersection(refs):
             if not old or old.evidence_ids != refs or draft.status == "approved" and old.status != "approved":
                 raise ValueError("请先重新选取当前版本的证据。")
@@ -132,7 +143,7 @@ def validate_snapshot(task: Task, previous: Task) -> Task:
         if old and old.version != draft.version:
             invalidated.add(draft.draft_id)
         if draft.draft_id in invalidated and draft.status == "approved":
-            draft = replace(draft, status="pending")
+            draft = replace(draft, status="pending", checks=())
         drafts[draft.draft_id] = draft
 
     body = [d for d in drafts.values() if d.kind == "synthesis" and d.status != "rejected"]
