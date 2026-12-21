@@ -8,6 +8,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from core.config import load_settings
 from core.models import GenerationResult
+from generation.diagnostics import checked_json
 
 
 TONGJI_ENDPOINT = "https://agi.tongji.edu.cn/v1/chat/completions"
@@ -72,22 +73,33 @@ def connection_body(model):
             "max_tokens": 32, "stream": False}
 
 
+def _post(endpoint, key, body, *, read_timeout):
+    try:
+        return requests.post(endpoint, headers={"Authorization": "Bearer " + key},
+                             json=body, timeout=(8, read_timeout), allow_redirects=False)
+    except requests.exceptions.SSLError:
+        detail = "TLS 连接失败，请检查证书和服务地址。"
+    except requests.exceptions.ProxyError:
+        detail = "代理连接失败，请检查代理和网络设置。"
+    except requests.Timeout:
+        detail = "模型请求超时。"
+    except requests.RequestException:
+        detail = "连接失败，请检查 API 地址和网络。"
+    # Do not chain the transport exception, which can contain credentials or URLs.
+    raise RuntimeError(detail + "未知是否已计费。未自动重试，请先检查服务调用记录。")
+
+
 def test_connection(settings):
     model, endpoint = configuration(settings)
     key = settings.get({"tongji": "TONGJI_API_KEY", "qwen": "QWEN_API_KEY",
                         "custom": "CUSTOM_API_KEY"}[settings.get("LLM_PROVIDER", "qwen")], "")
     if not valid_api_key(key):
         raise ValueError("请输入有效的 API Key。")
+    body = connection_body(model)
+    response = _post(endpoint, key, body, read_timeout=20)
+    data = checked_json(response, operation="测试连接", key=key, prompt=body["messages"][0]["content"])
     try:
-        response = requests.post(endpoint, headers={"Authorization": "Bearer " + key},
-                                 json=connection_body(model),
-                                 timeout=(8, 20), allow_redirects=False)
-    except requests.RequestException:
-        raise RuntimeError("连接超时或失败，请检查 API 地址和网络。") from None
-    if response.status_code != 200:
-        raise RuntimeError(f"连接失败（HTTP {response.status_code}），请检查密钥、模型 ID 和额度。")
-    try:
-        message = response.json()["choices"][0]["message"]
+        message = data["choices"][0]["message"]
         if not isinstance(message, dict):
             raise ValueError
     except (ValueError, TypeError, IndexError, KeyError):
@@ -137,20 +149,12 @@ def send(request):
     body = payload(request, service=service)
     consent.consume_for_send(request, body)
     start = perf_counter()
-    try:
-        response = requests.post(request.endpoint, headers={"Authorization": "Bearer " + key},
-                                 json=body, timeout=(8, 60), allow_redirects=False)
-    except requests.RequestException:
-        raise RuntimeError("连接失败或超时，未知是否已计费。未自动重试，请先检查服务调用记录。") from None
+    response = _post(request.endpoint, key, body, read_timeout=60)
     elapsed = round((perf_counter() - start) * 1000)
     consent.record_outcome(request, "received" if response.status_code == 200 else "failed")
-    if response.status_code != 200:
-        reason = {401: "请核对密钥和地域", 403: "请检查模型权限及额度",
-                  429: "请求受限，请检查配额", 400: "请检查模型名和参数"}.get(
-                      response.status_code, "请检查模型服务状态")
-        raise RuntimeError(f"AI 服务返回 HTTP {response.status_code}，{reason}。未自动重试。")
+    data = checked_json(response, operation="模型请求", key=key, prompt=request.prompt,
+                        local_id=request.request_id)
     try:
-        data = response.json()
         choice = data["choices"][0]
         if not isinstance(choice, dict):
             raise ValueError

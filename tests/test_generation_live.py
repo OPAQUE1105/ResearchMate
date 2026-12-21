@@ -137,6 +137,106 @@ def test_failure_no_auto_retry(setup_live, case):
     post.assert_called_once()
 
 
+@pytest.mark.parametrize(("body", "notice"), [
+    ({"error": {"code": "model_access_denied"}}, "模型访问受限"),
+    ({"error": {"type": "insufficient_quota"}}, "额度或余额不足"),
+    ({"error": {"code": "content_policy_violation"}}, "安全策略限制"),
+    ({"error": {"type": "invalid_request_error", "message": "当前令牌无权访问模型"}}, "模型访问受限"),
+    ({"code": "InvalidApiKey", "message": "redacted"}, "认证失败"),
+    ({"error": {"type": "invalid_request_error", "code": "context_length_exceeded"}}, "请求过长"),
+    ({"error": {"message": "IP 不在白名单"}}, "来源 IP 受限"),
+    ({"error": {"code": ["invalid_api_key"], "type": {}, "message": None}}, "原因未确认"),
+    ({"error": {"message": "invalid API key or insufficient quota"}}, "原因未确认"),
+    (None, "原因未确认"),
+])
+def test_403_uses_provider_evidence_without_replaying(setup_live, body, notice, caplog):
+    task, req, post = setup_live
+    task = live_ui.manual(task, "原稿", ("e",))
+    allow(req)
+    post.return_value.status_code = 403
+    post.return_value.json.return_value = body
+    post.return_value.headers = {"X-Request-Id": "req-abc123"}
+    with pytest.raises(RuntimeError, match=notice) as exc:
+        _save_generated(task, req)
+    message = str(exc.value)
+    assert "HTTP 403" in message and "JSON" in message and "未自动重试" in message
+    assert "req-abc123" in message and "request_id=req-abc123" in caplog.text
+    assert req.request_id[:8] in message and f"local_id={req.request_id[:8]}" in caplog.text
+    assert "请检查模型权限及额度" not in message
+    saved = db.load_task(task.task_id)
+    assert saved.drafts == task.drafts and saved.consents[-1].outcome == "failed"
+    with pytest.raises(PermissionError):
+        generate(req)
+    post.assert_called_once()
+
+
+@pytest.mark.parametrize(("status", "raw", "mime", "notice"), [
+    (403, b"<!DOCTYPE html><h1>fake-test-key</h1>", "text/plain", "网关"),
+    (200, b"<h1>login</h1>", "text/html; charset=utf-8", "HTML"),
+    (403, b"{fake-test-key", "application/json", "无效 JSON"),
+    (403, b"", "application/json", "空响应"),
+    (403, b"forbidden fake-test-key", "text/plain", "原因未确认"),
+    (403, b"x" * 65537, "application/json", "响应过大"),
+    (429, b"{}", "application/json", "速率"),
+    (302, b"", "text/html", "重定向"),
+    (503, b"{}", "application/json", "服务状态"),
+    (200, b'{"error":{"code":"invalid_api_key"}}', "application/json", "认证失败"),
+])
+def test_connection_diagnostics_for_nonstandard_responses(setup_live, status, raw, mime, notice, caplog):
+    _, _, post = setup_live
+    response = requests.Response()
+    response.status_code = status
+    response.headers["Content-Type"] = mime
+    response._content = raw
+    post.return_value = response
+    with pytest.raises(RuntimeError, match=notice) as exc:
+        live.test_connection({"LLM_PROVIDER": "tongji", "TONGJI_API_KEY": "fake-test-key"})
+    assert f"HTTP {status}" in str(exc.value)
+    assert "fake-test-key" not in str(exc.value) + caplog.text
+    post.assert_called_once()
+    assert post.call_args.args == (live.TONGJI_ENDPOINT,)
+    assert post.call_args.kwargs["timeout"] == (8, 20)
+    assert post.call_args.kwargs["allow_redirects"] is False
+
+
+@pytest.mark.parametrize(("failure", "notice"), [
+    (requests.exceptions.SSLError, "TLS"),
+    (requests.exceptions.ProxyError, "代理"),
+    (requests.Timeout, "超时"),
+    (requests.ConnectionError, "连接失败"),
+])
+def test_transport_failure_does_not_expose_exception_or_replay(setup_live, failure, notice, caplog):
+    task, req, post = setup_live
+    allow(req)
+    post.side_effect = failure("fake-test-key")
+    with pytest.raises(RuntimeError, match=notice) as exc:
+        generate(req)
+    assert exc.value.__context__ is None
+    assert "fake-test-key" not in str(exc.value) + caplog.text
+    assert "未知是否已计费" in str(exc.value)
+    assert db.load_task(task.task_id).consents[-1].outcome == "unknown"
+    with pytest.raises(PermissionError):
+        generate(req)
+    post.assert_called_once()
+
+
+def test_provider_echo_is_not_a_diagnostic(setup_live, caplog):
+    _, req, post = setup_live
+    allow(req)
+    post.return_value.status_code = 403
+    post.return_value.headers = {"X-Request-ID": "req-fake-test-key", "X-Trace-ID": "req-x\nInjected"}
+    post.return_value.json.return_value = {
+        "error": {"message": req.prompt, "type": "private_label", "code": "sk-custom-key",
+                  "request_id": "Test sentence"},
+        "request_id": "req-9248"}
+    with pytest.raises(RuntimeError) as exc:
+        generate(req)
+    visible = caplog.text + str(exc.value)
+    assert "req-9248" in visible
+    for private in ("fake-test-key", "Test sentence", "Injected", "sk-custom-key", "private_label"):
+        assert private not in visible
+
+
 def _writing_app():
     app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
     app.button(key="workspace-nav:writing").click().run()
@@ -658,6 +758,46 @@ def test_pdf_text_cache_rejects_missing_or_replaced_file(pdf_writing):
     with pytest.raises(ValueError, match="无法读取"):
         paper_texts(paper)
     post.assert_not_called()
+
+
+def test_generation_ui_distinguishes_html_from_quota(setup_live):
+    task, _, post = setup_live
+    post.return_value.status_code = 403
+    post.return_value.content = b"<html>private gateway response</html>"
+    post.return_value.headers = {"X-Request-Id": "req-403-test"}
+    app = _writing_app()
+    _prepare(app, task)
+    _click(app, "生成草稿")
+    saved = db.load_task(task.task_id)
+    message = next(w.value for w in app.warning if "HTTP 403" in w.value)
+    assert "HTML" in message and "网关" in message and "原因未确认" in message
+    assert "req-403-test" in message and saved.consents[-1].request_id[:8] in message
+    assert "额度" not in message and "private gateway" not in message
+    assert not saved.drafts and saved.consents[-1].outcome == "failed"
+    app.run()
+    post.assert_called_once()
+
+
+def test_settings_shows_connection_error_and_does_not_resend(setup_live, caplog):
+    _, _, post = setup_live
+    post.return_value.status_code = 403
+    post.return_value.json.return_value = {
+        "error": {"type": "invalid_request_error", "code": "content_policy_violation",
+                  "message": "fake-test-key and private prompt"},
+        "request_id": "req-check-123"}
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+    app.button(key="workspace-nav:settings").click().run()
+    _click(app, "测试连接")
+    post.assert_not_called()
+    next(b for b in app.button if b.label == "仅同意本次发送").click().run()
+    assert not app.exception and len(app.error) == 1
+    message = app.error[0].value
+    for field in ("HTTP 403", "content_policy_violation", "invalid_request_error", "req-check-123"):
+        assert field in message
+    assert "安全策略" in message
+    assert "fake-test-key" not in message + caplog.text and "private prompt" not in message + caplog.text
+    app.run()
+    post.assert_called_once()
 
 
 def test_model_settings_user_key_and_custom_endpoint(setup_live):
