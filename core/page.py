@@ -3,7 +3,7 @@ from dataclasses import replace
 import streamlit as st
 
 from core.navigation import navigate
-from core import database as db, rehearsal, task_manager
+from core import database as db, onboarding, rehearsal, task_manager
 
 
 def _switch(task_id: str | None) -> None:
@@ -61,6 +61,7 @@ def render(task_id: str) -> None:
                     _switch(rehearsal.create_complete_sample().task_id)
                 st.caption("完整样例使用三篇本地 PDF，预置模拟综述和模拟批准。首次使用请按 README 下载论文。")
 
+    onboarding.render(task)
     st.caption(f"全部任务 · {len(tasks)} 项　　共 {sum(len(t.papers) for t in tasks)} 篇论文")
     for item in tasks:
         active = item.task_id == task_id

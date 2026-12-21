@@ -8,7 +8,7 @@ import unicodedata
 
 import streamlit as st
 
-from core import database
+from core import database, onboarding, rehearsal
 from review import page as review
 from core.navigation import navigate
 from core.models import Evidence, Overview, Paper, Task
@@ -19,7 +19,9 @@ from literature.library import render_library, save_task
 
 
 _STYLES = Path(__file__).with_name("workspace.css")
-_selection = st.components.v2.component("rm_selection", js=Path(__file__).with_name("selection.js").read_text())
+_selection = st.components.v2.component(
+    "rm_selection", js=Path(__file__).with_name("selection.js").read_text(encoding="utf-8")
+)
 _LIBRARY = "文献库"
 _READER = "证据阅读"
 
@@ -286,6 +288,9 @@ def _reader(task: Task, key: str, preview: bool, clicked=None, action=None) -> t
             st.error(f"无法显示这篇论文：{error}")
             return
 
+    if st.session_state.pop(f"guide:fill:{task.task_id}", False):
+        action = {"type": "selection", "paper": review.pdf_viewer_key(task.task_id, paper),
+                  "page": 1, "text": rehearsal.practice_quote()}
     _reader_action(task.task_id, key, paper, page, pages, action)
     marks = () if preview else annotations.for_paper(task.task_id, paper.paper_id, paper.version)
     if isinstance(clicked, str) and any(a.annotation_id == clicked for a in marks):
@@ -356,7 +361,8 @@ def _excerpt_form(task: Task, paper: Paper, page: int, original: str, key: str, 
         st.session_state.pop(f"{form_key}:annotation-note", None)
     st.html('<span hidden data-rm-excerpt-form></span>')
     with st.form(form_key, border=False):
-        selected_page = st.text_input("摘录所在页", str(page), key=f"{form_key}:source")
+        st.session_state.setdefault(f"{form_key}:source", str(page))
+        selected_page = st.text_input("摘录所在页", key=f"{form_key}:source")
         excerpt = st.text_area("选取的原文", height=135, placeholder="在 PDF 中选择文字，或粘贴原文…",
                                key=f"{form_key}:text")
         annotation_note = st.text_input("备注（可选）", max_chars=1200, key=f"{form_key}:annotation-note") if not preview else ""
@@ -453,6 +459,7 @@ def render(task_id: str) -> None:
         reader, controls = st.columns([3, 1.25], gap="small")
         with controls, st.container(key="rm-reader-review", border=False):
             tabs()
+            onboarding.render(task, reader=True)
             selection = _reader(task, key, preview, clicked=events.annotation, action=events.reader_action)
         with reader, st.container(key="rm-reader-document"):
             if selection:

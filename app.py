@@ -3,7 +3,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from core import database, page as tasks, settings_page, task_manager
+from core import database, onboarding, page as tasks, settings_page, task_manager
 from generation import live_ui, page as writing
 from literature import page as papers
 from core.navigation import navigate
@@ -72,6 +72,9 @@ def _workspace() -> None:
             key=f"workspace-nav:{route}",
             on_click=navigate, args=("文献库" if route == "sources" else label,),
         )
+    onboarding.sidebar(task)
+    if selected != "任务管理":
+        onboarding.render(task)
     live_ui.begin_page(task_id, selected)
     if selected not in ("任务管理", "模型设置"):
         try:

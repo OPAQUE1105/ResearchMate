@@ -60,7 +60,18 @@ export default function install({setTriggerValue}) {
       const shownUnderlines = new Map();
       let wantedAnnotation;
       let wantedExcerpt = false;
+      let guideTarget;
       const focusAnnotation = () => {
+        // One scroll on a guide transition. Do not reposition the user's ordinary reading.
+        const guide = root.querySelector('[data-rm-guide-scroll]')?.dataset.rmGuideScroll;
+        if (guide !== guideTarget) {
+          guideTarget = guide;
+          if (guide === 'excerpt') wantedExcerpt = true;
+          if (guide === 'writing') {
+            const rail = root.querySelector('.st-key-rm-reader-review');
+            if (rail) rail.scrollTop = 0;
+          }
+        }
         const card = root.querySelector('[data-rm-active-annotation]');
         const active = card?.dataset.rmActiveAnnotation;
         for (const button of doc.querySelectorAll('.rm-underline')) {
