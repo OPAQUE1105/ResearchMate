@@ -54,6 +54,24 @@
   overflow-wrap: anywhere;
 }
 
+.rm-abstract {
+  padding: 0.8rem 1rem;
+  border-radius: 6px;
+  background: #f3f8f6;
+  color: var(--rm-heading);
+}
+
+.rm-abstract p {
+  max-height: 13rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  margin: 0.35rem 0 0;
+  padding-right: 0.45rem;
+  color: var(--rm-text);
+  font-size: 0.94rem;
+  line-height: 1.65;
+}
+
 .rm-evidence-source {
   display: flex;
   flex-wrap: wrap;

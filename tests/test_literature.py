@@ -1,7 +1,7 @@
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pymupdf
 import pytest
@@ -11,7 +11,7 @@ from streamlit.testing.v1 import AppTest
 from core import database
 from core.config import ROOT
 from core.models import Metadata, Paper, Task
-from literature import crossref, openalex, pdf_parser
+from literature import crossref, open_pdf, openalex, pdf_parser
 from literature.evidence import (
     DuplicateEvidenceError,
     create_abstract_evidence,
@@ -177,6 +177,81 @@ def test_openalex_maps_search_results_and_uses_an_optional_local_key(monkeypatch
     assert get.call_args.kwargs["params"]["per_page"] == 3
     assert "api_key" not in get.call_args.kwargs["params"]
     assert not get.call_args.kwargs["allow_redirects"]
+
+
+def test_search_abstract_and_open_locations(monkeypatch):
+    first = {"is_oa": True, "pdf_url": "https://journal.example/paper"}
+    response = Mock(status_code=200)
+    response.json.return_value = {"results": [{
+        "display_name": "Test",
+        "abstract_inverted_index": {"words.": [3], "Repeated": [0, 2], "words": [1], "bad": [-1, None]},
+        "best_oa_location": first,
+        "primary_location": {"is_oa": False, "pdf_url": "https://example.org/paywall.pdf"},
+        "locations": [
+            {"is_oa": True, "landing_page_url": "https://example.org/landing"},
+            {"is_oa": True, "pdf_url": "http://example.org/insecure"},
+            {"is_oa": True, "pdf_url": "https://archive.example/paper"}, first,
+        ],
+    }]}
+    get = Mock(return_value=response)
+    monkeypatch.setattr(openalex.requests, "get", get)
+    record = openalex.search_papers("topic")[0]
+    assert record.abstract == "Repeated words Repeated words."
+    assert record.pdf_urls == ("https://journal.example/paper", "https://archive.example/paper")
+    assert "abstract_inverted_index" in get.call_args.kwargs["params"]["select"]
+    get.assert_called_once()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_search_preview_and_get_pdf(source_task, local_store, monkeypatch, existing):
+    source, _ = source_task
+    record = openalex.SearchResult("Open paper", "Ada", doi="10.1234/test",
+                                   abstract="Study <A> & B.", pdf_urls=("https://journal.example/pdf",))
+    search = Mock(return_value=[Metadata("Other paper", "Ada"), record])
+    fetch = Mock(return_value=source.read_bytes())
+    monkeypatch.setattr(openalex, "search_papers", search)
+    monkeypatch.setattr(open_pdf, "download_open_pdf", fetch)
+    if existing:
+        original = Paper("Edited title", "Ada", doi="10.1234/test", paper_id="P1")
+        database.save_task(Task("T1", "Test", papers=[original]))
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=10).run()
+    app.button(key="workspace-nav:sources").click().run()
+    app.text_input[0].set_value("topic")
+    next(b for b in app.button if b.label == "搜索 OpenAlex").click().run()
+    assert any("暂未提供" in c.value for c in app.caption)
+    assert not any("获取 PDF" in b.label for b in app.button)
+    next(box for box in app.selectbox if box.label == "检索结果").select_index(1).run()
+    assert any("Study &lt;A&gt; &amp; B." in h.proto.body for h in app.get("html"))
+    fetch.assert_not_called()
+    action = "一键获取 PDF" if existing else "获取 PDF 并加入文献库"
+    next(b for b in app.button if b.label == action).click().run()
+    assert not app.exception and not app.error
+    search.assert_called_once_with("topic")
+    fetch.assert_called_once_with(record.pdf_urls, progress=ANY)
+    paper, = database.load_task(app.session_state["current_task"]).papers
+    assert paper.pdf_path and paper.version == (2 if existing else 1)
+    assert not hasattr(paper, "pdf_urls")
+    if existing:
+        assert paper.title == "Edited title" and paper.paper_id == "P1"
+    assert not any("获取 PDF" in b.label for b in app.button)
+    next(b for b in app.button if b.label == "打开").click().run()
+    assert "First page has its own result." in app.code[0].value
+
+
+def test_failed_pdf_does_not_create_paper(local_store, monkeypatch):
+    record = openalex.SearchResult("Title", "Ada", doi="10.1234/oa", pdf_urls=("https://a.example/pdf",))
+    monkeypatch.setattr(openalex, "search_papers", Mock(return_value=[record]))
+    monkeypatch.setattr(open_pdf, "download_open_pdf", Mock(side_effect=RuntimeError("下载失败。")))
+    app = AppTest.from_file(ROOT / "app.py", default_timeout=10).run()
+    app.button(key="workspace-nav:sources").click().run()
+    app.text_input[0].set_value("topic")
+    next(b for b in app.button if b.label == "搜索 OpenAlex").click().run()
+    next(b for b in app.button if b.label == "获取 PDF 并加入文献库").click().run()
+    assert not app.exception and "附加本地 PDF" in app.error[0].value
+    assert not database.load_task(app.session_state["current_task"]).papers
+    next(b for b in app.button if b.label == "仅保存书目").click().run()
+    paper, = database.load_task(app.session_state["current_task"]).papers
+    assert not paper.pdf_path and app.file_uploader[0].label == "附加本地 PDF"
 
 
 def test_crossref_maps_registered_doi_and_reports_missing_records(monkeypatch):

@@ -12,7 +12,7 @@ import streamlit as st
 
 from core import database
 from core.models import Metadata, Paper, Task
-from literature import crossref, openalex, pdf_parser
+from literature import crossref, open_pdf, openalex, pdf_parser
 from literature.identifiers import normalize_doi
 
 
@@ -35,7 +35,7 @@ def _session_uploads(task_id: str) -> Path:
     return Path(st.session_state[key].name)
 
 
-def _duplicate_record(papers: list[Paper], metadata: Metadata, *, except_id: str = "") -> bool:
+def _matching_paper(papers: list[Paper], metadata: Metadata, *, except_id: str = "") -> Paper | None:
     doi = normalize_doi(metadata.doi)
     for paper in papers:
         if paper.paper_id == except_id:
@@ -43,10 +43,10 @@ def _duplicate_record(papers: list[Paper], metadata: Metadata, *, except_id: str
         saved_doi = normalize_doi(paper.doi)
         if doi and saved_doi:
             if saved_doi == doi:
-                return True
+                return paper
         elif metadata.url and paper.url == metadata.url:
-            return True
-    return False
+            return paper
+    return None
 
 
 def _record_summary(metadata: Metadata, *, status: str = "") -> None:
@@ -57,6 +57,44 @@ def _record_summary(metadata: Metadata, *, status: str = "") -> None:
           <p>{escape(' · '.join(facts))}</p>
         </div>
         """)
+
+
+def _get_pdf(task: Task, key: str, preview: bool, record: openalex.SearchResult, previous: Paper | None) -> None:
+    status = st.empty()
+
+    def progress(size: int, total: int) -> None:
+        received = f"已下载 {size / 1048576:.1f} MB"
+        if total > 0:
+            status.progress(min(size / total, 1.0), text=f"{received} / {total / 1048576:.1f} MB")
+        else:
+            status.caption(received)
+
+    try:
+        with st.spinner("正在获取并检查开放 PDF…"):
+            content = open_pdf.download_open_pdf(record.pdf_urls, progress=progress)
+            status.caption("正在检查 PDF 文本和文件指纹…")
+            directory = _session_uploads(task.task_id) if preview else None
+            if previous:
+                digest = sha256(content).hexdigest()
+                if any(item.sha256 == digest for item in task.papers):
+                    raise ValueError("这份 PDF 已在当前任务中。")
+                paper = pdf_parser.replace_paper_bytes(previous, previous, content, uploads_dir=directory)
+            else:
+                paper = pdf_parser.import_pdf_bytes(task, record, content, uploads_dir=directory)
+    except (RuntimeError, ValueError, OSError) as error:
+        fallback = "可在「任务文献」中附加本地 PDF。" if previous else "可先加入文献库，再附加本地 PDF。"
+        st.error(f"{error} {fallback}")
+        return
+    finally:
+        status.empty()
+    if _save_paper(task, paper, key, preview, previous):
+        st.session_state[f"{key}:notice"] = ("success", f"已获取《{paper.title}》的 PDF，可在任务文献中打开。")
+        st.rerun()
+
+
+def _result_label(index: int, record: Metadata) -> str:
+    badge = "开放 PDF · " if isinstance(record, openalex.SearchResult) and record.pdf_urls else ""
+    return f"{index + 1}. {badge}{record.title}"
 
 
 def _search_panel(task: Task, key: str, preview: bool) -> None:
@@ -83,14 +121,35 @@ def _search_panel(task: Task, key: str, preview: bool) -> None:
             return
         selected = st.selectbox(
             "检索结果", list(range(len(results))),
-            format_func=lambda index: results[index].title,
+            format_func=lambda index: _result_label(index, results[index]),
             key=f"{key}:result",
         )
         record = results[selected]
         _record_summary(record, status=f"DOI {record.doi}" if record.doi else "")
-        if _duplicate_record(task.papers, record):
-            st.caption("这篇论文已在文献库中。")
-        elif st.button("加入文献库", key=f"{key}:add-result"):
+        if isinstance(record, openalex.SearchResult) and record.abstract:
+            st.html(f'<div class="rm-abstract"><strong>摘要</strong><p>{escape(record.abstract)}</p></div>')
+        else:
+            st.caption("OpenAlex 暂未提供这篇论文的摘要。")
+
+        previous = _matching_paper(task.papers, record)
+        if previous and previous.pdf_path:
+            st.caption("已在文献库中，可直接打开 PDF。")
+            return
+        if previous:
+            st.caption("已在文献库中，尚未附加 PDF。")
+        available = isinstance(record, openalex.SearchResult) and bool(record.pdf_urls)
+        if not available:
+            st.caption("未找到可直接下载的开放 PDF，可在文献库中附加本地文件。")
+        elif previous and any(e.paper_id == previous.paper_id and e.paper_version == previous.version
+                              for e in task.evidence):
+            st.warning("附加 PDF 后来源版本会更新，之前保存的证据需要重新摘录。")
+        with st.container(horizontal=True):
+            label = "一键获取 PDF" if previous else "获取 PDF 并加入文献库"
+            fetch = available and st.button(label, key=f"{key}:get-pdf:{selected}", type="primary")
+            add = not previous and st.button("仅保存书目" if available else "加入文献库", key=f"{key}:add-result")
+        if fetch:
+            _get_pdf(task, key, preview, record, previous)
+        elif add:
             paper = pdf_parser.import_paper(task, record)
             if _save_paper(task, paper, key, preview):
                 st.session_state[f"{key}:manage"] = paper.paper_id
@@ -212,7 +271,7 @@ def _import_panel(task: Task, key: str, preview: bool) -> None:
         metadata = _book_form(f"{key}:new:{upload.file_id}", base, "导入 PDF")
         if metadata is None:
             return
-        if _duplicate_record(task.papers, metadata):
+        if _matching_paper(task.papers, metadata):
             st.error("这篇论文已在文献库。请打开对应条目的「管理」附加 PDF。")
             return
         try:
@@ -241,7 +300,7 @@ def _manage_panel(task: Task, key: str, preview: bool, paper: Paper) -> None:
         metadata = _book_form(editor_key, base, "保存文献")
         if metadata is None:
             return
-        if _duplicate_record(task.papers, metadata, except_id=paper.paper_id):
+        if _matching_paper(task.papers, metadata, except_id=paper.paper_id):
             st.error("另一个文献条目已经使用这条 DOI 或来源链接。")
             return
         content = upload.getvalue() if upload is not None else None
