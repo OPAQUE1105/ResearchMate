@@ -18,6 +18,27 @@
 }
 [data-testid=stSidebar] [class*="st-key-workspace-nav"] button:hover {background:#e2eeeb}
 [data-testid=stSidebar] [class*="st-key-workspace-nav"] button[kind=primary] {background:#d6eae5;color:#095e53;font-weight:650}
+[data-testid=stSidebar] :is(.st-key-guide-open,.st-key-guide-exit) {margin-top:.55rem;padding-top:1rem;border-top:1px solid var(--line)}
+[data-testid=stSidebar] :is(.st-key-guide-open,.st-key-guide-exit) button {justify-content:flex-start;padding:.65rem .9rem;color:var(--accent)}
+.st-key-rm-guide {
+  background:linear-gradient(112deg,#eef8f4 0%,#f9fcfb 87%);
+  border:1px solid #c7e1d8;border-radius:12px;
+  padding:1.15rem 1.35rem;gap:.65rem;
+}
+.st-key-rm-guide [data-testid=stMarkdownContainer] p {line-height:1.65}
+.st-key-rm-guide strong {color:var(--accent)}
+.st-key-rm-guide [data-testid=stHorizontalBlock] {align-items:center;gap:.6rem}
+.rm-guide-progress,.rm-guide-progress ol,.rm-guide-progress li {display:flex;align-items:center;gap:.55rem}
+.rm-guide-progress {flex-wrap:wrap;container-type:inline-size;font-size:.92rem}
+.rm-guide-progress ol {margin:0;padding:0;gap:.85rem}
+.rm-guide-progress li {margin:0;list-style:none;color:#5b7275;font-size:.88rem;gap:.35rem}
+.rm-guide-progress li b {display:grid;place-items:center;width:1.45rem;height:1.45rem;font-size:.78rem;background:#e2eae9;border-radius:50%}
+.rm-guide-progress .done b {background:#d2ebe1;color:#146157}
+.rm-guide-progress .now {color:#0b5c52;font-weight:650}
+.rm-guide-progress .now b {background:var(--accent);color:white}
+@container (min-width: 660px) {.rm-guide-progress:has(ol) span {display:none}}
+@container (max-width: 659px) {.rm-guide-progress ol {display:none}}
+.st-key-rm-reader-review .st-key-rm-guide {padding:.85rem;gap:.45rem}
 [data-testid=stSidebar] [data-testid=stElementContainer]:has(+ .st-key-workspace-nav-tasks) {margin-top:1.3rem;padding-top:1rem;border-top:1px solid var(--line)}
 [data-testid=stMain] :is(h1,h2) {font-size:1.78rem;padding:0;letter-spacing:-.03em}
 [data-testid=stMain] h3 {font-size:1.17rem;padding:.2rem 0}

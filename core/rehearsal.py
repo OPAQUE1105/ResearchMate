@@ -52,17 +52,38 @@ def load_video_sources(task: Task) -> Task:
 
 
 def create_sample() -> Task:
-    """复制公共样例并补一页明确标注的合成 PDF，方便离线回查。"""
+    """原有课堂样例含预先保存的证据与摘要。"""
+    return _single_paper_sample(practice=False)
+
+
+def create_practice() -> Task:
+    return _single_paper_sample(practice=True)
+
+
+def practice_quote() -> str:
+    return _fixture(DEMO_FILE).evidence[0].text
+
+
+def _single_paper_sample(*, practice: bool) -> Task:
+    """练习只带一页合成 PDF，由用户亲自保存证据、写作和核对。"""
     sample = _fixture(DEMO_FILE)
-    task = Task(uuid4().hex, sample.name)
+    task = Task(uuid4().hex, "新手练习 · 学生样本" if practice else sample.name)
     with pymupdf.open() as pdf:
-        page = pdf.new_page()
-        page.insert_text((60, 80), "ResearchMate / Synthetic example", fontsize=18)
-        page.insert_text((60, 130), sample.evidence[0].text)
+        page = pdf.new_page(width=480, height=396)
+        ink, teal = (.09, .23, .25), (.07, .42, .38)
+        page.insert_text((40, 52), "RESEARCHMATE    /    SYNTHETIC EXAMPLE", fontsize=10,
+                         fontname="hebo", color=teal)
+        page.insert_text((40, 110), sample.papers[0].title, fontname="tibo", fontsize=32, color=ink)
+        page.insert_text((40, 138), "Chen, L.    2026", fontsize=12, color=ink)
+        page.insert_text((40, 202), "Participants", fontname="hebo", fontsize=14, color=teal)
+        page.insert_text((40, 240), sample.evidence[0].text, fontname="tiro", fontsize=21, color=ink)
+        page.insert_text((40, 352), "For practice only", fontsize=10, color=teal)
         paper = import_pdf_bytes(task, sample.papers[0], pdf.tobytes())
-    evidence = replace(sample.evidence[0], evidence_id=uuid4().hex, paper_id=paper.paper_id)
-    draft = replace(sample.drafts[0], draft_id=uuid4().hex, evidence_ids=(evidence.evidence_id,))
     try:
+        if practice:
+            return db.save_practice(replace(task, papers=[paper]))
+        evidence = replace(sample.evidence[0], evidence_id=uuid4().hex, paper_id=paper.paper_id)
+        draft = replace(sample.drafts[0], draft_id=uuid4().hex, evidence_ids=(evidence.evidence_id,))
         return db.save_task(replace(task, papers=[paper], evidence=[evidence], drafts=[draft]))
     except Exception:
         db.source_path(paper.pdf_path).unlink(missing_ok=True)

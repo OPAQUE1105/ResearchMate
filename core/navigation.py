@@ -2,8 +2,8 @@
 import streamlit as st
 
 
-def navigate(target, draft_id=None):
-    task_id = st.session_state.current_task
+def navigate(target, draft_id=None, *, task_id=None):
+    task_id = task_id or st.session_state.current_task
     if target == "AI 写作":
         target = "写作"
     if target in ("文献库", "证据阅读", "全部摘录"):

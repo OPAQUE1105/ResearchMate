@@ -3,7 +3,7 @@ import json
 from dataclasses import asdict, replace
 from hashlib import sha256
 
-from core import claims, database as db, rehearsal, rehearsal_ui
+from core import claims, database as db, onboarding, rehearsal, rehearsal_ui
 from core.navigation import navigate, review_button
 from core.models import Task
 from literature import annotations, reading, reading_ui, notes_ui
@@ -559,6 +559,9 @@ def render(task_id: str) -> None:
             else:
                 ids = tuple(st.multiselect("至少选择两篇论文", current, default=current,
                                            format_func=label, key=key + ":many"))
+            # 引导用手写完成第一段，单篇模拟生成的只是摘要，不可用于整篇导出。
+            guided = onboarding.active(task_id)
+            manual_area = st.container() if guided else None
             for i in ids:
                 with st.expander(label(i)):
                     st.text(evidence[i].text)
@@ -567,14 +570,15 @@ def render(task_id: str) -> None:
                 request = build_request(task, operation, ids, model="mock", endpoint="local://mock")
                 with st.expander("完整请求预览"):
                     st.json(asdict(request))
-                if st.button("模拟生成", type="primary", key=f"{key}:generate:{task.revision}"):
+                if st.button("模拟生成", type="secondary" if guided else "primary", key=f"{key}:generate:{task.revision}"):
                     updated = _save_generated(task, request)
                     saved(f"已保存 {len(updated.drafts) - len(task.drafts)} 条模拟草稿。")
             except (ValueError, RuntimeError, PermissionError) as exc:
                 st.warning(str(exc))
 
             if ids:
-                with st.expander("手写综述观点", expanded=not multiple):
+                area = manual_area if guided else st
+                with area.expander("手写综述观点", expanded=guided or not multiple):
                     # 同一任务和证据组合的手写内容独立于授权导致的数据库版本递增。
                     buffer = f"{key}:manual:{ids}"
                     widget = buffer + ":input"
@@ -590,7 +594,8 @@ def render(task_id: str) -> None:
                         st.session_state[buffer] = st.session_state[widget]
 
                     text = st.text_area("综述观点", key=widget, on_change=remember)
-                    if st.button("保存为待审核观点", key=f"{key}:add:{task.revision}"):
+                    if st.button("保存为待审核观点", key=f"{key}:add:{task.revision}",
+                                 type="primary" if guided else "secondary"):
                         if text.strip():
                             rehearsal.add_claim(task, text, ids)
                             st.session_state[buffer + ":clear"] = True
@@ -601,7 +606,7 @@ def render(task_id: str) -> None:
     with right:
         st.subheader("写作草稿")
         if not task.drafts:
-            st.info("输入写作意图并选择相关证据，生成的段落将在这里显示。")
+            st.info("选择证据后，保存的综述观点和模拟生成的草稿会显示在这里。")
             return
         st.caption("离线审核仅导出综述。修改正文后需重新审核。")
         labels = {"pending": "待审核", "approved": "已批准", "rejected": "已拒绝"}

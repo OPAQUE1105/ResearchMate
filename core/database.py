@@ -36,6 +36,9 @@ def init_db(path: Path = DATA_DIR / "researchmate.sqlite3") -> None:
             CREATE TABLE IF NOT EXISTS tasks (
                 task_id TEXT PRIMARY KEY, name TEXT NOT NULL, snapshot TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS onboarding (
+                id INTEGER PRIMARY KEY CHECK (id = 1), practice_id TEXT
+            );
             -- 删除任务时不保留正文，只保留不可重复分配的 ID。
             CREATE TABLE IF NOT EXISTS used_ids (
                 kind TEXT, identifier TEXT, PRIMARY KEY(kind, identifier)
@@ -66,6 +69,18 @@ def init_db(path: Path = DATA_DIR / "researchmate.sqlite3") -> None:
 def list_tasks() -> list[tuple[str, str]]:
     with _connect(_path) as conn:
         return conn.execute("SELECT task_id, name FROM tasks ORDER BY rowid DESC").fetchall()
+
+
+def guide_state() -> tuple[bool, str | None]:
+    """本机是否已看过欢迎提示，以及可继续的练习。与论文和审批快照分开。"""
+    with _connect(_path) as conn:
+        row = conn.execute("SELECT practice_id FROM onboarding WHERE id=1").fetchone()
+    return (True, row[0]) if row else (False, None)
+
+
+def dismiss_guide() -> None:
+    with _connect(_path, write=True) as conn:
+        conn.execute("INSERT OR IGNORE INTO onboarding(id) VALUES (1)")
 
 
 def decode_task(data: dict) -> Task:
@@ -202,6 +217,18 @@ def save_task(task: Task, *, context: tuple[str, str, list[str]] | None = None) 
         return saved
 
 
+def save_practice(task: Task) -> Task:
+    """首次启动才创建练习；并发打开时不重复写入 PDF 和任务。"""
+    if task.mode != "mock" or task.revision:
+        raise ValueError("新手练习需要独立的模拟任务。")
+    with _connect(_path, write=True) as conn:
+        if conn.execute("SELECT 1 FROM onboarding WHERE practice_id IS NOT NULL").fetchone():
+            raise RuntimeError("已有练习，请重新打开新手引导继续。")
+        saved = _write(conn, task, None)
+        conn.execute("INSERT OR REPLACE INTO onboarding VALUES (1, ?)", (task.task_id,))
+        return saved
+
+
 def update_task(task_id: str, change: Callable[[Task], Task]) -> Task:
     """在同一写事务中重读、检查、提交。change 不得联网或嵌套保存。"""
     with _connect(_path, write=True) as conn:
@@ -225,6 +252,7 @@ def _delete(task_id: str) -> list[str]:
         conn.execute("DELETE FROM uploads WHERE task_id=?", (task_id,))
         conn.execute("DELETE FROM evidence_notes WHERE task_id=?", (task_id,))
         conn.execute("DELETE FROM writing_context WHERE task_id=?", (task_id,))
+        conn.execute("UPDATE onboarding SET practice_id=NULL WHERE practice_id=?", (task_id,))
         conn.execute("DELETE FROM paper_annotations WHERE task_id=?", (task_id,))
         return paths
 
